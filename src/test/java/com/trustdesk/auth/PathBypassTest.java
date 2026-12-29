@@ -47,18 +47,18 @@ class PathBypassTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/unknown", "/actuator", "/error", "/static/index.html"})
+    @ValueSource(strings = {"/app.js/", "/%61pp.js", "/app.js;x", "/unknown", "/actuator", "/error", "/static/index.html"})
     void pathsOffThePublicListNeedAToken(String path) throws Exception {
         assertThat(get(path).statusCode()).as(path).isEqualTo(401);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/", "/index.html"})
+    @ValueSource(strings = {"/", "/index.html", "/app.css", "/app.js"})
     void thePublicFilesNeedNoToken(String path) throws Exception {
         HttpResponse<String> response = get(path);
 
         assertThat(response.statusCode()).as(path).isEqualTo(200);
-        assertThat(response.body()).contains("TrustDesk is running");
+        assertThat(response.body()).isNotBlank().doesNotContain("tkt_9001");
     }
 
     @ParameterizedTest

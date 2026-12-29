@@ -1,5 +1,57 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>TrustDesk</title></head>
-<body><h1>TrustDesk is running</h1></body>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- A second lock behind textContent: the browser refuses inline scripts and anything from another site -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>TrustDesk</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <noscript>TrustDesk needs JavaScript.</noscript>
+
+  <main id="login" class="login" hidden>
+    <h1>TrustDesk</h1>
+    <p>Sign in with your access token.</p>
+    <form id="login-form">
+      <label for="token">Access token</label>
+      <input id="token" type="password" autocomplete="off" required>
+      <button id="login-button" class="primary" type="submit">Sign in</button>
+    </form>
+    <p id="login-error" class="error" role="alert" hidden></p>
+  </main>
+
+  <div id="app" hidden>
+    <header class="topbar">
+      <strong class="brand">TrustDesk</strong>
+      <nav aria-label="Main">
+        <button id="tab-tickets" type="button" aria-current="page">Tickets</button>
+        <button id="tab-eval" type="button">Evaluation</button>
+      </nav>
+      <span class="who"><span id="user-name"></span> <span id="user-role" class="badge"></span></span>
+      <button id="logout" type="button">Sign out</button>
+    </header>
+
+    <main id="tickets-view" class="columns">
+      <section aria-label="Tickets" class="sidebar">
+        <h2>Tickets</h2>
+        <div id="ticket-list"></div>
+      </section>
+      <section id="ticket" aria-label="Selected ticket"><p class="muted">Choose a ticket.</p></section>
+    </main>
+
+    <main id="eval-view" hidden></main>
+  </div>
+
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <h2 id="dialog-title"></h2>
+      <button id="dialog-close" type="button">Close</button>
+    </div>
+    <div id="dialog-body"></div>
+  </dialog>
+</body>
 </html>

@@ -73,12 +73,12 @@ public class EvalService {
 
     public EvalRun get(UUID runId) {
         EvalRun run = repository.findRun(runId).orElseThrow(() -> notFound("No eval run with id '" + runId + "'."));
-        return run.withCases(repository.findCaseResults(runId));
+        return run.withCases(repository.findCases().size(), repository.findCaseResults(runId));
     }
 
     public EvalRun latest() {
         EvalRun run = repository.findLatestRun().orElseThrow(() -> notFound("No eval run yet. Start one with POST /api/eval-runs."));
-        return run.withCases(repository.findCaseResults(run.evalRunId()));
+        return run.withCases(repository.findCases().size(), repository.findCaseResults(run.evalRunId()));
     }
 
     public String report(UUID runId) {

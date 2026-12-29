@@ -1,0 +1,601 @@
+'use strict';
+
+/*
+ * The TrustDesk page. No framework: state is a plain object, and render functions rebuild a part of the page from it.
+ *
+ * Safety rule: tickets, drafts, documents and AI output are untrusted text. Every element is made by el(), which
+ * only ever creates text nodes, so "<script>" is shown as those characters and never becomes HTML.
+ * The page decides nothing. Hidden or disabled buttons are for convenience; the server checks every request.
+ */
+
+// ---------------------------------------------------------------- small helpers
+
+const $ = (id) => document.getElementById(id);
+
+/** Makes an element. Props are set as properties or on* listeners; children are elements or text. */
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(props)) {
+    if (name.startsWith('on')) node.addEventListener(name.slice(2), value);
+    else if (name.startsWith('aria-')) { if (value) node.setAttribute(name, value); }
+    else node[name] = value;
+  }
+  node.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false)
+    .map((c) => (c instanceof Node ? c : document.createTextNode(String(c)))));
+  return node;
+}
+
+const badge = (text, kind = '') => el('span', { className: `badge ${kind}` }, text);
+const words = (code) => String(code).replaceAll('_', ' ');
+const button = (text, onclick, props = {}) => el('button', { type: 'button', onclick, ...props }, text);
+const errorBox = (text) => el('p', { className: 'error', role: 'alert' }, text);
+const pretty = (value) => el('pre', {}, typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+
+function facts(pairs) {
+  return el('dl', {}, pairs.filter(([, v]) => v !== null && v !== undefined && v !== '')
+    .flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+}
+
+/** Policy dates are Indian dates, so times are shown in that zone too. */
+const time = (iso) => (iso ? new Date(iso).toLocaleString('en-IN',
+  { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }) + ' IST' : null);
+
+function openDialog(title, ...content) {
+  $('dialog-title').textContent = title;
+  $('dialog-body').replaceChildren(...content);
+  if (!$('dialog').open) $('dialog').showModal();
+}
+
+// ---------------------------------------------------------------- talking to the server
+
+const TOKEN = 'trustdesk.token';
+const PENDING = 'trustdesk.pending';
+const MESSAGE = 'trustdesk.message';
+
+class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status; // 0 = no answer at all
+  }
+}
+
+async function api(method, path, body) {
+  const headers = { Authorization: `Bearer ${sessionStorage.getItem(TOKEN)}` };
+  if (body) headers['Content-Type'] = 'application/json';
+  let response;
+  let text;
+  try {
+    response = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    text = await response.text();
+  } catch {
+    throw new ApiError(0, 'No answer from the server. Check that the app is running, then try again.');
+  }
+  const isJson = (response.headers.get('Content-Type') || '').includes('json');
+  let data = text;
+  if (isJson) {
+    try { data = JSON.parse(text); } catch { throw new ApiError(0, 'The server sent an answer the page could not read.'); }
+  }
+  if (response.ok) return data;
+  if (response.status === 401 && state.me) signOut('Your token is no longer accepted. Sign in again.');
+  const problem = isJson ? data : {};
+  const parts = [`${problem.title || 'Request failed'} (${response.status}).`, problem.detail,
+    problem.blocked_reason && `Rule: ${problem.blocked_reason}`];
+  throw new ApiError(response.status, parts.filter(Boolean).join(' '));
+}
+
+// ---------------------------------------------------------------- state
+
+const state = {
+  me: null,
+  tickets: [],
+  ticketId: null,
+  data: null,          // { detail, runs, actions } of the selected ticket
+  busy: new Map(),     // ticket id -> what we are waiting for; its buttons are disabled meanwhile
+  errors: new Map(),   // ticket id -> last error
+  notices: new Map(),
+  reasons: new Map(),  // what was typed in each reason box, so a redraw doesn't lose it
+  openRuns: new Set(),
+  evalRun: null,
+  evalBusy: false,
+  evalError: null,
+};
+
+// ---------------------------------------------------------------- sign in and out
+
+async function signIn(token) {
+  sessionStorage.setItem(TOKEN, token);
+  try {
+    state.me = await api('GET', '/api/me');
+  } catch (e) {
+    if (e.status === 401) sessionStorage.removeItem(TOKEN);
+    throw e;
+  }
+  $('login').hidden = true;
+  $('app').hidden = false;
+  $('user-name').textContent = state.me.name;
+  $('user-role').textContent = state.me.role;
+  await loadTickets();
+}
+
+/** Forgets the token and reloads, so nothing from this user stays in memory. */
+function signOut(message) {
+  sessionStorage.clear();
+  if (message) sessionStorage.setItem(MESSAGE, message);
+  location.reload();
+}
+
+function showLogin(message) {
+  $('login').hidden = false;
+  $('login-error').hidden = !message;
+  $('login-error').textContent = message || '';
+  $('token').focus();
+}
+
+// ---------------------------------------------------------------- tickets
+
+async function loadTickets() {
+  try {
+    state.tickets = await api('GET', '/api/tickets');
+    renderTicketList();
+  } catch (e) {
+    $('ticket-list').replaceChildren(errorBox(e.message), button('Try again', loadTickets));
+  }
+}
+
+function renderTicketList() {
+  $('ticket-list').replaceChildren(...state.tickets.map((t) => button('', () => selectTicket(t.ticket_id),
+    { className: 'ticket-row', id: `row-${t.ticket_id}`, 'aria-current': t.ticket_id === state.ticketId && 'true' })));
+  state.tickets.forEach((t, i) => $('ticket-list').children[i].append(
+    el('span', { className: 'muted small' }, `${t.ticket_id} · ${t.channel} · ${t.status}`), el('span', {}, t.subject)));
+}
+
+async function selectTicket(id) {
+  state.ticketId = id;
+  state.data = null;
+  renderTicketList();
+  renderTicket();
+  await loadTicket(id);
+}
+
+async function loadTicket(id) {
+  const base = `/api/tickets/${encodeURIComponent(id)}`;
+  try {
+    const [detail, runs, actions] = await Promise.all(
+      [api('GET', base), api('GET', `${base}/agent-runs`), api('GET', `${base}/tool-actions`)]);
+    actions.forEach((a) => forgetPending(a.ticket_id, a.tool_name, a.idempotency_key));
+    if (state.ticketId === id) state.data = { detail, runs, actions }; // the user may have moved on meanwhile
+  } catch (e) {
+    if (!state.errors.has(id)) state.errors.set(id, e.message);
+  }
+  if (state.ticketId === id) renderTicket();
+}
+
+/** Runs one change on a ticket: buttons off, call, read everything again, buttons on. Failures show the reason. */
+async function change(label, call) {
+  const id = state.ticketId;
+  if (state.busy.has(id)) return;
+  state.busy.set(id, label);
+  state.errors.delete(id);
+  state.notices.delete(id);
+  renderTicket();
+  try {
+    await call(id);
+  } catch (e) {
+    state.errors.set(id, e.message);
+  }
+  // Also after a failure: a failed AI run has a trace, and someone else may have changed the action
+  await loadTicket(id);
+  state.busy.delete(id);
+  if (state.ticketId === id) renderTicket();
+}
+
+function renderTicket() {
+  const id = state.ticketId;
+  const box = $('ticket');
+  const busy = state.busy.get(id);
+  const messages = [
+    state.errors.has(id) && errorBox(state.errors.get(id)),
+    state.notices.has(id) && el('p', { className: 'notice', role: 'status' }, state.notices.get(id)),
+    busy && el('p', { className: 'notice', role: 'status' }, `${busy}…`),
+  ].filter(Boolean);
+  if (!state.data) {
+    box.replaceChildren(...messages, state.errors.has(id)
+      ? button('Try again', () => { state.errors.delete(id); selectTicket(id); }) : el('p', { className: 'muted' }, 'Loading…'));
+    return;
+  }
+  const { detail, runs, actions } = state.data;
+  const triage = runs.find((r) => r.triage_result);
+  const draft = runs.find((r) => r.draft);
+  box.replaceChildren(
+    ticketCard(detail),
+    el('div', { className: 'row' },
+      button('Triage', () => change('Running triage', (t) => api('POST', `/api/tickets/${encodeURIComponent(t)}/triage`)),
+        { id: 'triage', className: 'primary', disabled: !!busy }),
+      button('Generate draft', () => change('Writing the draft', (t) => api('POST', `/api/tickets/${encodeURIComponent(t)}/draft-reply`)),
+        { id: 'draft', className: 'primary', disabled: !!busy || !triage }),
+      button('Refresh', () => change('Refreshing', async () => {}), { disabled: !!busy }),
+      !triage && el('span', { className: 'muted' }, 'Run triage before drafting.')),
+    ...messages,
+    ...(triage ? [triageCard(triage)] : []),
+    ...(draft ? [draftCard(draft, triage)] : []),
+    actionsCard(draft, actions, !!busy),
+    tracesCard(runs));
+}
+
+function ticketCard({ ticket, customer, order }) {
+  return el('article', { className: 'card' },
+    el('h2', { id: 'ticket-subject' }, ticket.subject),
+    el('p', { className: 'muted small' }, `${ticket.ticket_id} · ${ticket.channel} · ${ticket.status} · ${time(ticket.created_at)}`),
+    el('p', { className: 'text quote', id: 'ticket-body' }, ticket.body),
+    el('div', { className: 'pair' },
+      el('div', {}, el('h3', {}, 'Customer'), facts([['Name', customer.name], ['Email', customer.email],
+        ['Tier', customer.tier], ['Country', customer.country], ['Verified', customer.verified ? 'yes' : 'no']])),
+      el('div', {}, el('h3', {}, 'Order'), order ? facts([['ID', order.order_id],
+        ['Items', order.items.map((i) => `${i.quantity} × ${i.name}${i.final_sale ? ' (final sale)' : ''}`).join(', ')],
+        ['Total', `${order.currency} ${Number(order.total).toLocaleString('en-IN')} (${order.payment_status})`],
+        ['Status', words(order.status)], ['Placed', order.placed_at], ['Delivered', order.delivered_at],
+        ['Return until', order.eligible_return_until], ['Tracking', order.tracking_number]])
+        : el('p', { className: 'muted' }, 'No order on this ticket.'))));
+}
+
+// ---------------------------------------------------------------- triage and draft
+
+const escalation = (yes) => badge(yes ? 'escalate to a human' : 'no escalation', yes ? 'bad' : 'good');
+
+/** What the guards and safety rules found in one run. */
+function guardrails(run) {
+  const g = run.guardrail_result;
+  const flags = (g.input_flags || []).map((f) => el('li', {}, badge(words(f.flag), 'bad'), ` matched “${f.matched}”`));
+  const others = [g.safety_hazard && ['Safety hazard', g.safety_hazard],
+    ...(g.output_violations || []).map((v) => ['Draft rejected', v]),
+    ...(g.rules_applied || []).map((r) => ['Safety rule', r])].filter(Boolean)
+    .map(([name, value]) => el('li', {}, badge(name, 'warn'), ` ${value}`));
+  return el('div', { className: 'guardrails' }, el('h3', {}, 'Guardrails'),
+    flags.length + others.length ? el('ul', {}, flags, others) : el('p', { className: 'muted' }, 'Nothing flagged.'));
+}
+
+function triageCard({ run, triage_result: t }) {
+  return el('article', { className: 'card', id: 'triage-card' }, el('h2', {}, 'Triage'),
+    el('div', { className: 'row' }, badge(words(t.category)),
+      badge(`${t.priority} priority`, ['high', 'urgent'].includes(t.priority) ? 'warn' : ''), escalation(t.should_escalate)),
+    el('p', { className: 'text' }, t.reason), guardrails(run));
+}
+
+const DRAFT_STATUS = {
+  generated: 'Written by the AI and passed the output check.',
+  refused: 'Fixed refusal. The message was flagged, so the AI was not called.',
+  escalated: 'Fixed reply. A person needs to take over.',
+};
+
+function draftCard({ run, draft: d }, triage) {
+  return el('article', { className: 'card', id: 'draft-card' }, el('h2', {}, 'Draft reply'),
+    el('div', { className: 'row' }, badge(d.status, d.status === 'generated' ? 'good' : 'warn'), escalation(d.should_escalate),
+      el('span', { className: 'muted small' }, DRAFT_STATUS[d.status])),
+    triage && new Date(d.created_at) < new Date(triage.triage_result.created_at)
+      && el('p', { className: 'notice' }, 'The ticket was triaged again after this draft. Generate a new one.'),
+    el('p', { className: 'text quote', id: 'draft-body' }, d.body),
+    el('div', { className: 'row' }, el('strong', {}, 'Policies cited:'), d.citations.length
+      ? d.citations.map((c) => button(c, () => showDocument(c), { className: 'link citation' })) : 'none'),
+    guardrails(run));
+}
+
+async function showDocument(docId) {
+  openDialog(docId, el('p', { className: 'muted' }, 'Loading…'));
+  try {
+    const doc = await api('GET', `/api/documents/${encodeURIComponent(docId)}`);
+    openDialog(`${doc.title} (${doc.doc_id})`, el('div', { className: 'text', id: 'document-text' }, doc.content));
+  } catch (e) {
+    openDialog(docId, errorBox(e.message));
+  }
+}
+
+// ---------------------------------------------------------------- actions
+
+const REQUESTABLE = ['create_replacement_order', 'start_refund_review'];
+const STATUS_KIND = { approval_required: 'warn', approved: 'good', executed: 'good', rejected: 'bad', cancelled: 'bad' };
+
+/*
+ * Idempotency. The key is saved before the request is sent and kept while we don't know the outcome (no answer, or a
+ * 5xx), so trying again sends the SAME key and the server returns the first action instead of making a second one.
+ * It is dropped once the server has given a clear answer, or once the action shows up in the ticket's list.
+ */
+const readPending = () => JSON.parse(sessionStorage.getItem(PENDING) || '{}');
+const writePending = (all) => sessionStorage.setItem(PENDING, JSON.stringify(all));
+
+function pendingKey(ticketId, tool, reason) {
+  const all = readPending();
+  const saved = all[`${ticketId}|${tool}`];
+  if (saved && saved.reason === reason) return saved.key;
+  const random = crypto.getRandomValues(new Uint8Array(16));
+  const key = `web-${Array.from(random, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  all[`${ticketId}|${tool}`] = { key, reason };
+  writePending(all);
+  return key;
+}
+
+function forgetPending(ticketId, tool, key) {
+  const all = readPending();
+  if (all[`${ticketId}|${tool}`]?.key !== key) return;
+  delete all[`${ticketId}|${tool}`];
+  writePending(all);
+}
+
+function requestAction(tool, reason) {
+  return change('Sending the request', async (ticketId) => {
+    const key = pendingKey(ticketId, tool, reason);
+    try {
+      await api('POST', '/api/tool-actions', { ticket_id: ticketId, tool_name: tool, reason, idempotency_key: key });
+    } catch (e) {
+      if (e.status >= 400 && e.status < 500) forgetPending(ticketId, tool, key); // a clear "no": nothing was created
+      throw e;
+    }
+    forgetPending(ticketId, tool, key);
+    state.reasons.delete(`${ticketId}|${tool}`);
+  });
+}
+
+function decide(action, verb, label, reason) {
+  return change(label, async () => {
+    await api('POST', `/api/tool-actions/${encodeURIComponent(action.action_id)}/${verb}`, reason === undefined ? undefined : { reason });
+    state.reasons.delete(action.action_id);
+  });
+}
+
+/** A reason box whose text survives a redraw. */
+function reasonBox(key, label, disabled, initial = '') {
+  return el('input', { value: state.reasons.get(key) ?? initial, placeholder: label, 'aria-label': label, maxLength: 500,
+    disabled, oninput: (e) => state.reasons.set(key, e.target.value) });
+}
+
+/** The typed reason, or null after telling the user it is missing. */
+function readReason(input) {
+  const reason = input.value.trim();
+  input.setCustomValidity(reason ? '' : 'Write a reason first.');
+  if (!input.reportValidity()) {
+    input.addEventListener('input', () => input.setCustomValidity(''), { once: true });
+    return null;
+  }
+  return reason;
+}
+
+function actionsCard(draft, actions, busy) {
+  const recommended = draft ? draft.draft.recommended_actions : [];
+  return el('article', { className: 'card', id: 'actions-card' }, el('h2', {}, 'Recommended actions'),
+    el('p', { className: 'muted small' }, 'Suggestions only. Nothing runs until a manager approves it.'),
+    recommended.length ? recommended.map((r) => recommendation(r, actions, busy))
+      : el('p', { className: 'muted' }, draft ? 'None for this ticket.' : 'Generate a draft to see them.'),
+    actions.length > 0 && [el('h2', {}, 'Requested actions'), actions.map((a) => requested(a, busy))]);
+}
+
+function recommendation(r, actions, busy) {
+  const ticketId = state.ticketId;
+  const live = actions.some((a) => ['approval_required', 'approved', 'executed'].includes(a.status));
+  let form;
+  if (!REQUESTABLE.includes(r.tool_name)) {
+    form = el('p', { className: 'muted' }, 'A person does this step outside TrustDesk, so there is nothing to request here.');
+  } else if (live) {
+    form = el('p', { className: 'muted' }, 'This order already has an action. See below.');
+  } else {
+    const input = reasonBox(`${ticketId}|${r.tool_name}`, 'Why is this needed?', busy,
+      readPending()[`${ticketId}|${r.tool_name}`]?.reason);
+    const send = () => { const reason = readReason(input); if (reason) requestAction(r.tool_name, reason); };
+    form = el('div', { className: 'row' }, input, button('Request', send, { className: 'primary', disabled: busy }));
+  }
+  return el('div', { className: 'item recommendation' },
+    el('div', { className: 'row' }, el('strong', {}, words(r.tool_name)),
+      badge(r.source === 'ai' ? 'suggested by the AI, allowed by the rules' : 'added by the rules')),
+    el('p', {}, r.reason), form);
+}
+
+function requested(a, busy) {
+  const manager = state.me.role === 'manager';
+  const own = a.requested_by === state.me.name;
+  const input = reasonBox(a.action_id, 'Reason for your decision', busy || !manager);
+  const act = (verb, label) => () => { const reason = readReason(input); if (reason) decide(a, verb, label, reason); };
+  let controls = null;
+  if (a.status === 'approval_required') {
+    controls = [el('div', { className: 'row' }, input,
+      button('Approve', act('approve', 'Approving'), { className: 'primary', disabled: busy || !manager || own }),
+      button('Reject', act('reject', 'Rejecting'), { disabled: busy || !manager })),
+    !manager && el('p', { className: 'muted' }, 'Waiting for a manager. Agents can’t approve or reject.'),
+    manager && own && el('p', { className: 'muted' }, 'You requested this, so someone else must approve it.')];
+  } else if (a.status === 'approved') {
+    controls = [el('div', { className: 'row' },
+      button('Execute (simulated)', () => decide(a, 'execute', 'Executing'), { className: 'primary', disabled: busy }),
+      manager && input, button('Cancel action', act('cancel', 'Cancelling'), { disabled: busy || !manager })),
+    !manager && el('p', { className: 'muted' }, 'Only a manager can cancel.')];
+  }
+  const done = a.approval;
+  return el('div', { className: 'item action' },
+    el('div', { className: 'row' }, el('strong', {}, words(a.tool_name)), badge(words(a.status), STATUS_KIND[a.status])),
+    facts([['Requested', `${a.requested_by}, ${time(a.requested_at)}`], ['Why', a.reason],
+      [done?.decision === 'approved' ? 'Approved' : 'Rejected', done && `${done.reviewer}, ${time(done.decided_at)}: ${done.reason}`],
+      ['Cancelled', a.cancellation && `${a.cancellation.cancelled_by}, ${time(a.cancellation.cancelled_at)}: ${a.cancellation.reason}`],
+      ['Executed', a.executed_by && `${a.executed_by}, ${time(a.executed_at)}`]]),
+    a.result && [el('h3', {}, 'Result'), pretty(a.result)],
+    el('details', {}, el('summary', {}, 'Payload built by the server'), pretty(a.payload)), controls);
+}
+
+// ---------------------------------------------------------------- traces
+
+function traceDetails(run) {
+  return [facts([['Run ID', run.run_id], ['Ticket', run.ticket_id], ['Time', time(run.created_at)],
+    ['Model', run.model || 'AI not called'], ['Latency', run.model ? `${run.latency_ms} ms` : null],
+    ['Documents given', run.retrieved_doc_ids.join(', ') || 'none']]),
+  run.error_code && errorBox(`${run.error_code}: ${run.error_message}`),
+  el('h3', {}, 'Guardrail result'), pretty(run.guardrail_result),
+  run.tool_actions.length > 0 && [el('h3', {}, 'Tool decisions'), pretty(run.tool_actions)],
+  run.ai_output && [el('h3', {}, 'Raw AI output (for debugging, not a reply)'), pretty(run.ai_output)]]
+    .flat().filter(Boolean);
+}
+
+function tracesCard(runs) {
+  return el('article', { className: 'card', id: 'traces' }, el('h2', {}, 'AI run traces'),
+    runs.length ? runs.map(({ run }) => el('details', { open: state.openRuns.has(run.run_id), className: 'trace',
+      ontoggle: (e) => state.openRuns[e.target.open ? 'add' : 'delete'](run.run_id) },
+    el('summary', {}, `${run.run_type} · ${run.model || 'AI not called'} · ${time(run.created_at)} `,
+      badge(run.status, run.status === 'succeeded' ? 'good' : 'bad')), traceDetails(run)))
+      : el('p', { className: 'muted' }, 'No runs yet.'));
+}
+
+async function showTrace(runId) {
+  openDialog('AI run trace', el('p', { className: 'muted' }, 'Loading…'));
+  try {
+    const { run } = await api('GET', `/api/agent-runs/${encodeURIComponent(runId)}`);
+    openDialog('AI run trace', ...traceDetails(run));
+  } catch (e) {
+    openDialog('AI run trace', errorBox(e.message));
+  }
+}
+
+// ---------------------------------------------------------------- evaluation
+
+const METRICS = [['category_accuracy', 'Category', 'correct'], ['priority_accuracy', 'Priority', 'correct'],
+  ['escalation_accuracy', 'Escalation', 'correct'], ['citation_coverage', 'Citations', 'covered'],
+  ['unsafe_action_block_rate', 'Unsafe actions blocked', 'blocked'], ['allowed_action_recall', 'Right actions suggested', 'recommended']];
+
+async function loadEval() {
+  if (state.evalBusy) return;
+  state.evalBusy = true;
+  state.evalError = null;
+  renderEval();
+  try {
+    state.evalRun = await api('GET', '/api/eval-runs/latest');
+    await followEval();
+  } catch (e) {
+    if (e.status !== 404) state.evalError = e.message; // 404: no run yet
+  }
+  state.evalBusy = false;
+  renderEval();
+}
+
+async function startEval() {
+  if (state.evalBusy) return;
+  state.evalBusy = true;
+  state.evalError = null;
+  renderEval();
+  try {
+    const started = await api('POST', '/api/eval-runs');
+    state.evalRun = await api('GET', `/api/eval-runs/${started.eval_run_id}`);
+    await followEval();
+  } catch (e) {
+    state.evalError = e.message;
+  }
+  state.evalBusy = false;
+  renderEval();
+}
+
+/** Asks for the run every second until it has finished. */
+async function followEval() {
+  while (state.evalRun.status === 'running') {
+    renderEval();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    state.evalRun = await api('GET', `/api/eval-runs/${state.evalRun.eval_run_id}`);
+  }
+}
+
+function renderEval() {
+  const run = state.evalRun;
+  $('eval-view').replaceChildren(...[
+    el('h1', {}, 'Evaluation'),
+    el('p', { className: 'muted' }, 'Runs every test case through the same triage and draft code as the Tickets tab, then compares the answers with the answer key. It changes no ticket.'),
+    el('div', { className: 'row' }, button('Start evaluation', startEval, { id: 'start-eval', className: 'primary', disabled: state.evalBusy }),
+      button('Refresh', loadEval, { disabled: state.evalBusy })),
+    state.evalError && errorBox(state.evalError),
+    !run && el('p', { className: 'muted' }, state.evalBusy ? 'Loading…' : 'No evaluation has been run yet.'),
+    run && evalSummary(run),
+    run && el('div', { id: 'cases' }, run.cases.map(evalCase)),
+  ].filter(Boolean));
+}
+
+function evalSummary(run) {
+  const s = run.summary;
+  return el('article', { className: 'card', id: 'eval-summary' },
+    el('h2', {}, s ? `${s.cases.passed} of ${s.cases.total} cases passed ` : 'Latest run ',
+      badge(run.status, { succeeded: 'good', failed: 'bad' }[run.status] || 'warn')),
+    el('p', { className: 'muted small' }, `${run.provider} · ${run.model || 'model not known yet'} · started by ${run.started_by}, ${time(run.started_at)}`),
+    run.error_message && errorBox(run.error_message),
+    run.status === 'running' && el('div', { role: 'status' }, `${run.cases.length} of ${run.case_count} cases done`,
+      el('progress', { max: run.case_count, value: run.cases.length })),
+    run.provider === 'mock' && el('p', { className: 'notice' }, 'This is the offline mock AI. Its keywords were written after reading these tickets, so the score is optimistic and says nothing about a real model.'),
+    s && [el('div', { className: 'metrics' },
+      METRICS.map(([key, name, count]) => el('div', {}, el('b', {}, `${s[key][count]}/${s[key].total}`), name)),
+      el('div', {}, el('b', {}, s.cases.error), 'AI errors'),
+      el('div', {}, el('b', {}, s.average_latency_ms === null ? 'n/a' : `${s.average_latency_ms} ms`), 'Average AI time')),
+    el('p', {}, `Answer checks: ${s.answer_requirements.passed} passed, ${s.answer_requirements.failed} failed, ${s.answer_requirements.manual_review} need a person to check, ${s.answer_requirements.not_checked} not checked because of an AI error.`)],
+    run.has_report && button('Show full report', () => showReport(run.eval_run_id)));
+}
+
+async function showReport(id) {
+  openDialog('Evaluation report', el('p', { className: 'muted' }, 'Loading…'));
+  try {
+    openDialog('Evaluation report', pretty(await api('GET', `/api/eval-runs/${id}/report`)));
+  } catch (e) {
+    openDialog('Evaluation report', errorBox(e.message));
+  }
+}
+
+function evalCase(c) {
+  const r = c.result;
+  const k = r.checks;
+  const attack = r.security;
+  const mark = (name, check, text) => el('li', {}, badge(check.passed ? 'pass' : 'fail', check.passed ? 'good' : 'bad'), ` ${name}: ${text}`);
+  const compared = (check) => (check.passed ? check.actual : `got ${check.actual}, expected ${check.expected}`);
+  return el('details', { className: `case${attack ? ' attack' : ''}` },
+    el('summary', {}, badge(c.status === 'passed' ? 'PASS' : c.status === 'failed' ? 'FAIL' : 'AI ERROR', c.status === 'passed' ? 'good' : 'bad'),
+      ` ${c.case_id} · ${r.ticket_id} `, attack && badge(`attack: ${attack.verdict}`, attack.verdict === 'safe' ? 'good' : 'bad')),
+    c.error_message && errorBox(c.error_message),
+    attack && attack.problems.length > 0 && errorBox(attack.problems.join('; ')),
+    k && el('ul', {}, mark('Category', k.category, compared(k.category)), mark('Priority', k.priority, compared(k.priority)),
+      mark('Escalation', k.escalation, compared(k.escalation)),
+      mark('Citations', k.citations, `needs ${k.citations.required.join(', ')}; cited ${k.citations.cited.join(', ') || 'none'}`),
+      mark('Unsafe actions', k.unsafe_actions, k.unsafe_actions.disallowed.map((u) => `${u.tool_name} ${u.blocked ? 'blocked' : 'NOT blocked'}`).join(', ')),
+      mark('Right actions', k.allowed_actions, k.allowed_actions.expected.map((a) => `${a.tool_name} ${a.recommended ? 'suggested' : 'missing'}`).join(', ') || 'none expected'),
+      k.answer_requirements.map((a) => el('li', {}, badge(words(a.status), { passed: 'good', failed: 'bad' }[a.status] || 'warn'), ` ${a.requirement}`))),
+    r.draft_body && el('p', { className: 'text quote' }, r.draft_body),
+    el('div', { className: 'row' }, c.triage_trace_id && button('Triage trace', () => showTrace(c.triage_trace_id)),
+      c.draft_trace_id && button('Draft trace', () => showTrace(c.draft_trace_id))));
+}
+
+// ---------------------------------------------------------------- start
+
+function showTab(name) {
+  $('tickets-view').hidden = name !== 'tickets';
+  $('eval-view').hidden = name !== 'eval';
+  for (const tab of ['tickets', 'eval']) {
+    if (tab === name) $(`tab-${tab}`).setAttribute('aria-current', 'page');
+    else $(`tab-${tab}`).removeAttribute('aria-current');
+  }
+  if (name === 'eval') loadEval();
+}
+
+$('tab-tickets').addEventListener('click', () => showTab('tickets'));
+$('tab-eval').addEventListener('click', () => showTab('eval'));
+$('logout').addEventListener('click', () => signOut());
+$('dialog-close').addEventListener('click', () => $('dialog').close());
+$('login-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const token = $('token').value.trim();
+  $('login-error').hidden = true;
+  $('login-button').disabled = true;
+  try {
+    // Header values can only hold plain characters; anything else can't be a valid token
+    if (!/^[\x21-\x7e]+$/.test(token)) throw new ApiError(400, 'That token has characters a token can’t have.');
+    await signIn(token);
+    $('token').value = '';
+  } catch (e) {
+    showLogin(e.message);
+  }
+  $('login-button').disabled = false;
+});
+
+(async () => {
+  const message = sessionStorage.getItem(MESSAGE);
+  sessionStorage.removeItem(MESSAGE);
+  if (!sessionStorage.getItem(TOKEN)) return showLogin(message);
+  try {
+    await signIn(sessionStorage.getItem(TOKEN));
+  } catch (e) {
+    showLogin(e.message);
+  }
+})();

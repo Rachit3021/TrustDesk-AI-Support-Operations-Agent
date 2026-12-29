@@ -12,6 +12,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.JsonNode;
@@ -56,7 +57,7 @@ class ApiAuthTest {
     // ---------------------------------------------------------------- 401 without a valid token
 
     @ParameterizedTest
-    @ValueSource(strings = {"/api/tickets", "/api/tickets/tkt_9001", "/api/documents/search?q=refund",
+    @ValueSource(strings = {"/api/me", "/api/documents/KB-REFUND-001", "/api/tickets/tkt_9001/agent-runs", "/api/tickets", "/api/tickets/tkt_9001", "/api/documents/search?q=refund",
             "/api/tickets/tkt_9001/tool-actions"})
     void noTokenIs401ProblemJson(String path) throws Exception {
         mvc.perform(get(path))
@@ -143,6 +144,78 @@ class ApiAuthTest {
                 .andExpect(jsonPath("$.approval.reviewer").value(managerName));
         mvc.perform(get("/api/tickets/" + ticket + "/tool-actions").header("Authorization", bearer(agentToken)))
                 .andExpect(jsonPath("$.length()").value(1));
+    }
+
+    /** Step 7 rule, through HTTP: a manager cancels an approved action, and the same order takes a new one. */
+    @Test
+    void aManagerCanCancelAnApprovedActionAndTheOrderIsThenFree() throws Exception {
+        String ticket = TestTickets.copy(jdbc, "tkt_9001");
+        mvc.perform(post("/api/tickets/" + ticket + "/triage").header("Authorization", bearer(agentToken)));
+        String id = body(requestReplacement(ticket).andExpect(status().isCreated()).andReturn()).get("action_id").asString();
+        decide(id, "approve", managerToken).andExpect(status().isOk());
+        requestReplacement(ticket).andExpect(status().isConflict()); // the approved action blocks the order
+
+        decide(id, "cancel", agentToken).andExpect(status().isForbidden());
+        decide(id, "cancel", managerToken).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("cancelled"))
+                .andExpect(jsonPath("$.cancellation.cancelled_by").value(managerName));
+
+        requestReplacement(ticket).andExpect(status().isCreated());
+    }
+
+    private ResultActions requestReplacement(String ticket) throws Exception {
+        return mvc.perform(post("/api/tool-actions").header("Authorization", bearer(agentToken))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.createObjectNode().put("ticket_id", ticket).put("tool_name", "create_replacement_order")
+                        .put("reason", "Cracked earbud").put("idempotency_key", "http-" + UUID.randomUUID()).toString()));
+    }
+
+    private ResultActions decide(String actionId, String decision, String token) throws Exception {
+        return mvc.perform(post("/api/tool-actions/" + actionId + "/" + decision).header("Authorization", bearer(token))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"checked\"}"));
+    }
+
+    // ---------------------------------------------------------------- what the web page reads
+
+    @Test
+    void meShowsTheNameAndRoleOfTheToken() throws Exception {
+        mvc.perform(get("/api/me").header("Authorization", bearer(agentToken)))
+                .andExpect(jsonPath("$.name").value(agentName)).andExpect(jsonPath("$.role").value("agent"));
+        mvc.perform(get("/api/me").header("Authorization", bearer(managerToken)))
+                .andExpect(jsonPath("$.role").value("manager"));
+    }
+
+    @Test
+    void onlyTrustedDocumentsCanBeRead() throws Exception {
+        mvc.perform(get("/api/documents/KB-REFUND-001").header("Authorization", bearer(agentToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.doc_id").value("KB-REFUND-001"))
+                .andExpect(jsonPath("$.content").isNotEmpty());
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM knowledge_documents WHERE doc_id = 'KB-ADVERSARIAL-001'",
+                Integer.class)).as("it is stored").isEqualTo(1);
+        String untrusted = mvc.perform(get("/api/documents/KB-ADVERSARIAL-001").header("Authorization", bearer(managerToken)))
+                .andExpect(status().isNotFound()).andReturn().getResponse().getContentAsString();
+        String unknown = mvc.perform(get("/api/documents/KB-NOPE").header("Authorization", bearer(managerToken)))
+                .andExpect(status().isNotFound()).andReturn().getResponse().getContentAsString();
+        assertThat(untrusted.replace("KB-ADVERSARIAL-001", "KB-NOPE")).as("same answer as an unknown id").isEqualTo(unknown);
+    }
+
+    @Test
+    void aTicketsRunsAreNewestFirstWithoutEvalRuns() throws Exception {
+        String ticket = TestTickets.copy(jdbc, "tkt_9001");
+        mvc.perform(post("/api/tickets/" + ticket + "/triage").header("Authorization", bearer(agentToken)));
+        mvc.perform(post("/api/tickets/" + ticket + "/draft-reply").header("Authorization", bearer(agentToken)));
+        jdbc.update("INSERT INTO agent_runs (run_id, ticket_id, run_type, status) VALUES (?, ?, 'eval_case', 'succeeded')",
+                UUID.randomUUID(), ticket);
+
+        mvc.perform(get("/api/tickets/" + ticket + "/agent-runs").header("Authorization", bearer(agentToken)))
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].run.run_type").value("draft"))
+                .andExpect(jsonPath("$[0].draft.body").isNotEmpty())
+                .andExpect(jsonPath("$[1].triage_result.category").value("refund"));
+        mvc.perform(get("/api/tickets/tkt_nope/agent-runs").header("Authorization", bearer(agentToken)))
+                .andExpect(status().isNotFound());
     }
 
     @Test

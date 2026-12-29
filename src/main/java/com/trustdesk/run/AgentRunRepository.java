@@ -40,13 +40,21 @@ public class AgentRunRepository {
                 run.errorCode(), run.errorMessage(), cap(run.aiOutput()));
     }
 
+    private static final String SELECT = """
+            SELECT run_id, ticket_id, run_type, status, model, latency_ms,
+                   retrieved_doc_ids::text AS retrieved_doc_ids, tool_actions::text AS tool_actions,
+                   guardrail_result::text AS guardrail_result, error_code, error_message, ai_output, created_at
+            FROM agent_runs
+            """;
+
     public Optional<AgentRun> findById(UUID runId) {
-        return jdbc.query("""
-                SELECT run_id, ticket_id, run_type, status, model, latency_ms,
-                       retrieved_doc_ids::text AS retrieved_doc_ids, tool_actions::text AS tool_actions,
-                       guardrail_result::text AS guardrail_result, error_code, error_message, ai_output, created_at
-                FROM agent_runs WHERE run_id = ?
-                """, this::map, runId).stream().findFirst();
+        return jdbc.query(SELECT + "WHERE run_id = ?", this::map, runId).stream().findFirst();
+    }
+
+    /** The ticket's own runs of one type, newest first. */
+    public List<AgentRun> findRecent(String ticketId, String runType, int limit) {
+        return jdbc.query(SELECT + "WHERE ticket_id = ? AND run_type = ? ORDER BY created_at DESC, run_id LIMIT ?",
+                this::map, ticketId, runType, limit);
     }
 
     private AgentRun map(ResultSet rs, int rowNum) throws SQLException {

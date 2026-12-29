@@ -122,6 +122,6 @@ public class EvalRepository {
                 rs.getString("error_message"),
                 summary == null ? null : json.readTree(summary),
                 rs.getBoolean("has_report"),
-                null);
+                null, null);
     }
 }

@@ -30,7 +30,7 @@ public class BearerTokenFilter extends OncePerRequestFilter {
     private static final String PREFIX = "bearer ";
 
     /** The only paths anyone may read without a token: the web page and what it loads. */
-    static final Set<String> PUBLIC_PATHS = Set.of("/", "/index.html", "/favicon.ico");
+    static final Set<String> PUBLIC_PATHS = Set.of("/", "/index.html", "/app.css", "/app.js", "/favicon.ico");
 
     private final TokenAuthenticator authenticator;
     private final JsonMapper json;

@@ -20,7 +20,7 @@ AI support operations agent: triages support tickets, drafts replies that cite p
 5. Guardrails and cited drafts (done: `InputGuard` (4 flags, before any AI call), `OutputGuard` (citations, promises, leaks, sensitive asks), `PiiRedactor`, fixed replies; V4 `drafts`; `POST /api/tickets/{id}/draft-reply`, 409 before triage. Keyword guards have known gaps, listed in `GuardKnownGapsTest`)
 6. Approval-gated tool actions (done: demo bearer-token login moved forward from Step 8; V5 `tool_catalog`, `tool_actions`, `approvals`; `ToolPolicy` rules; drafts return `recommended_actions`; `POST /api/tool-actions`, `/{id}/approve`, `/{id}/reject`, `/{id}/execute` (simulated), `GET /api/tool-actions/{id}`, `GET /api/tickets/{id}/tool-actions`)
 7. Evaluation runner (done: V6 `eval_cases`, `eval_runs`, `eval_case_results`, plus the `cancelled` action status and `POST /api/tool-actions/{id}/cancel`; `POST /api/eval-runs` (202, background, one at a time), `GET /api/eval-runs/{id}`, `/latest`, `/{id}/report` (Markdown). The mock scores 8/8, which is optimistic because the mock and guards were written after reading the 8 tickets)
-8. Simple web page, tests, README, demo video (demo-token auth was done in Step 6)
+8. Simple web page, tests, README, demo video (page, tests and README done: `static/index.html`, `app.css`, `app.js`; added `GET /api/me`, `GET /api/documents/{id}` (trusted only), `GET /api/tickets/{id}/agent-runs` (no eval runs) and `case_count` on eval runs; `WebPageTest` drives headless Chrome with Selenium. Still to do: a real-model eval run for the README table, and the demo video)
 
 Must Have features come before any Good To Have.
 
@@ -39,7 +39,10 @@ Must Have features come before any Good To Have.
 - The AI may only name a tool. `ToolPolicy` decides, using the ticket's `created_at` in the policy zone, and runs again before execute. An input flag or safety hazard allows only `escalate_to_human`; `issue_coupon` and `lock_account` are never recommended.
 - An approved action that can no longer run is cancelled by a manager (who, when, why); a cancelled action no longer blocks its order.
 - Drafting and triage never create, approve or execute an action. Only `create_replacement_order` and `start_refund_review` can be requested as actions; only a manager who did not request the action can approve it.
-- Deny by default: every request needs `Authorization: Bearer <token>` (401 problem+json otherwise), except GET/HEAD of the exact raw paths `/`, `/index.html`, `/favicon.ico`. Never match on a path prefix: Tomcat decodes `%61`, drops `;x` and merges `//` before routing. Who requested, approved or executed always comes from the token, never the body. Tokens come from configuration (`TRUSTDESK_AGENT_TOKEN`, `TRUSTDESK_MANAGER_TOKEN`), are compared in constant time and are never logged.
+- Deny by default: every request needs `Authorization: Bearer <token>` (401 problem+json otherwise), except GET/HEAD of the exact raw paths `/`, `/index.html`, `/app.css`, `/app.js`, `/favicon.ico`. Never match on a path prefix: Tomcat decodes `%61`, drops `;x` and merges `//` before routing. Who requested, approved or executed always comes from the token, never the body. Tokens come from configuration (`TRUSTDESK_AGENT_TOKEN`, `TRUSTDESK_MANAGER_TOKEN`), are compared in constant time and are never logged.
+- The web page builds every element with `el()` in `app.js`, which only creates text nodes. Never use `innerHTML` or anything like it, inline scripts or inline styles (the page's Content-Security-Policy blocks them). The token lives only in `sessionStorage`, never in the page's code.
+- An untrusted document gets the same 404 as an unknown one from `GET /api/documents/{id}`.
+- The page keeps an idempotency key until the server gives a clear answer, so a retry after a lost answer sends the same key.
 - Execution is simulated. A refund review result must never say money was refunded.
 - Never edit a Flyway script that has already run. Add a new `V2__...sql` instead.
 

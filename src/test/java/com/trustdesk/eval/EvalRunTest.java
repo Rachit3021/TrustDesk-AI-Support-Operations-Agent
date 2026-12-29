@@ -1,12 +1,17 @@
 package com.trustdesk.eval;
 
 import com.trustdesk.TrustDeskTest;
+import com.trustdesk.action.ToolAction;
+import com.trustdesk.action.ToolActionService;
 import com.trustdesk.ai.AiClient;
 import com.trustdesk.ai.AiException;
 import com.trustdesk.ai.AiRequest;
 import com.trustdesk.ai.AiResponse;
 import com.trustdesk.ai.MockAiClient;
+import com.trustdesk.auth.AuthUser;
 import com.trustdesk.auth.BearerTokenFilter;
+import com.trustdesk.draft.DraftService;
+import com.trustdesk.triage.TriageService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -45,6 +50,9 @@ class EvalRunTest {
     @Autowired JsonMapper json;
     @Autowired WebApplicationContext context;
     @Autowired BearerTokenFilter filter;
+    @Autowired TriageService triage;
+    @Autowired DraftService drafts;
+    @Autowired ToolActionService actions;
     @Value("${trustdesk.auth.users[0].token}") String agentToken;
 
     private EvalRun runAndWait(AiClient ai) throws InterruptedException {
@@ -88,11 +96,19 @@ class EvalRunTest {
 
     @Test
     void theEvalChangesNoTicketTriageResultDraftOrAction() throws Exception {
+        // One of each on a real eval ticket, so there is something the eval could wrongly change
+        triage.triage("tkt_9001");
+        drafts.draftReply("tkt_9001");
+        AuthUser agent = new AuthUser("snapshot.agent", AuthUser.Role.AGENT);
+        ToolAction action = actions.request(new ToolActionService.CreateRequest("tkt_9001", "create_replacement_order",
+                "Cracked earbud", "snapshot-" + UUID.randomUUID()), agent).action();
+        actions.approve(action.actionId(), "ok", new AuthUser("snapshot.manager", AuthUser.Role.MANAGER));
         String before = snapshot();
 
         runAndWait(new MockAiClient());
 
         assertThat(snapshot()).isEqualTo(before);
+        actions.cancel(action.actionId(), "test cleanup", new AuthUser("snapshot.manager", AuthUser.Role.MANAGER));
     }
 
     /** Every row of the tables the eval must not touch, as one string. */
@@ -100,10 +116,10 @@ class EvalRunTest {
         return String.join("\n",
                 jdbc.queryForObject("SELECT coalesce(md5(string_agg(t::text, ',' ORDER BY ticket_id)), '') FROM tickets t", String.class),
                 jdbc.queryForObject("SELECT coalesce(md5(string_agg(o::text, ',' ORDER BY order_id)), '') FROM orders o", String.class),
-                jdbc.queryForObject("SELECT count(*)::text FROM triage_results", String.class),
-                jdbc.queryForObject("SELECT count(*)::text FROM drafts", String.class),
+                jdbc.queryForObject("SELECT coalesce(md5(string_agg(r::text, ',' ORDER BY run_id)), '') FROM triage_results r", String.class),
+                jdbc.queryForObject("SELECT coalesce(md5(string_agg(d::text, ',' ORDER BY draft_id)), '') FROM drafts d", String.class),
                 jdbc.queryForObject("SELECT coalesce(md5(string_agg(a::text, ',' ORDER BY action_id)), '') FROM tool_actions a", String.class),
-                jdbc.queryForObject("SELECT count(*)::text FROM approvals", String.class));
+                jdbc.queryForObject("SELECT coalesce(md5(string_agg(p::text, ',' ORDER BY approval_id)), '') FROM approvals p", String.class));
     }
 
     @Test
@@ -237,6 +253,7 @@ class EvalRunTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("succeeded"))
                 .andExpect(jsonPath("$.cases.length()").value(8))
+                .andExpect(jsonPath("$.case_count").value(8))
                 .andExpect(jsonPath("$.summary.category_accuracy.total").value(8));
         mvc.perform(get("/api/eval-runs/latest").header("Authorization", auth))
                 .andExpect(jsonPath("$.eval_run_id").value(id.toString()));
