@@ -26,6 +26,16 @@ function el(tag, props = {}, ...children) {
 }
 
 const badge = (text, kind = '') => el('span', { className: `badge ${kind}` }, text);
+/** A topic keeps its colour everywhere. */
+const TOPICS = { refund: 'violet', shipping: 'blue', warranty: 'orange', billing: 'pink', account_security: 'bad', general: '' };
+
+/** A customer's initials, always in the same colour for the same name. */
+function avatar(name) {
+  const colour = [...name].reduce((sum, c) => sum + c.codePointAt(0), 0) % 5;
+  const initials = name.split(' ').filter(Boolean).map((w) => [...w][0]);
+  return el('span', { className: `avatar c${colour}`, 'aria-hidden': 'true' }, [initials[0], initials.length > 1 && initials.at(-1)]);
+}
+
 const words = (code) => String(code).replaceAll('_', ' ');
 const button = (text, onclick, props = {}) => el('button', { type: 'button', onclick, ...props }, text);
 const errorBox = (text) => el('p', { className: 'error', role: 'alert' }, text);
@@ -45,6 +55,30 @@ function openDialog(title, ...content) {
   $('dialog-body').replaceChildren(...content);
   if (!$('dialog').open) $('dialog').showModal();
 }
+
+// ---------------------------------------------------------------- light and dark
+
+/*
+ * Follows the computer's setting until the person presses the button. The choice is kept for this browser tab,
+ * also after signing out. app.css has the colours of both themes.
+ */
+const THEME = 'trustdesk.theme';
+const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+
+function showTheme() {
+  const dark = (sessionStorage.getItem(THEME) || (systemDark.matches ? 'dark' : 'light')) === 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  for (const b of document.querySelectorAll('.theme')) b.textContent = dark ? 'Light mode' : 'Dark mode';
+}
+
+for (const b of document.querySelectorAll('.theme')) {
+  b.addEventListener('click', () => {
+    sessionStorage.setItem(THEME, document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    showTheme();
+  });
+}
+systemDark.addEventListener('change', showTheme);
+showTheme();
 
 // ---------------------------------------------------------------- talking to the server
 
@@ -123,7 +157,9 @@ async function signIn(token) {
 
 /** Forgets the token and reloads, so nothing from this user stays in memory. */
 function signOut(message) {
+  const theme = sessionStorage.getItem(THEME);
   sessionStorage.clear();
+  if (theme) sessionStorage.setItem(THEME, theme);
   if (message) sessionStorage.setItem(MESSAGE, message);
   location.reload();
 }
@@ -157,10 +193,10 @@ async function refreshTickets() {
 
 /** The server's stage of a ticket: the label, its colour, and the filter it belongs to. */
 const STAGES = {
-  needs_triage: ['Needs triage', '', 'todo'],
-  needs_draft: ['Needs draft', '', 'todo'],
-  action_suggested: ['Action suggested', '', 'todo'],
-  ready_to_execute: ['Ready to execute', '', 'todo'],
+  needs_triage: ['Needs triage', 'blue', 'todo'],
+  needs_draft: ['Needs draft', 'violet', 'todo'],
+  action_suggested: ['Action suggested', 'accent', 'todo'],
+  ready_to_execute: ['Ready to execute', 'accent', 'todo'],
   needs_approval: ['Needs approval', 'warn', 'approval'],
   with_a_person: ['With a person', 'bad', 'handled'],
   draft_ready: ['Draft ready', 'good', 'handled'],
@@ -193,17 +229,19 @@ function ticketRow(t) {
   const [label, kind] = STAGES[t.stage];
   return el('a', { className: 'ticket-row', id: `row-${t.ticket_id}`, href: ticketLink(t.ticket_id),
     'aria-current': t.ticket_id === state.ticketId && 'true' },
-  el('span', { className: 'subject' }, t.subject),
-  el('span', { className: 'muted small' }, `${t.customer_name} · ${t.ticket_id}`),
-  el('span', { className: 'tags' }, badge(label, kind),
-    ['high', 'urgent'].includes(t.priority) && badge(t.priority, t.priority === 'urgent' ? 'bad' : 'warn')));
+  avatar(t.customer_name),
+  el('span', { className: 'about' },
+    el('span', { className: 'subject' }, t.subject),
+    el('span', { className: 'muted small' }, `${t.customer_name} · ${t.ticket_id}`),
+    el('span', { className: 'tags' }, badge(label, kind),
+      ['high', 'urgent'].includes(t.priority) && badge(t.priority, t.priority === 'urgent' ? 'bad' : 'warn'))));
 }
 
 /** The start page: what needs attention, and how the work goes. */
 function renderHome() {
   const manager = state.me.role === 'manager';
   const tile = (filter, name, hint) => button([el('b', {}, countIn(filter)), el('strong', {}, name), el('span', { className: 'muted small' }, hint)],
-    () => setFilter(filter), { className: 'tile' });
+    () => setFilter(filter), { className: `tile ${filter}` });
   const tiles = [tile('todo', 'To do', 'Triage, draft or act'), tile('approval', 'Waiting for approval', manager ? 'You decide these' : 'A manager decides these'),
     tile('handled', 'Handled', 'Drafted, executed or with a person')];
   if (manager) tiles.unshift(tiles.splice(1, 1)[0]); // a manager's own work comes first
@@ -365,7 +403,7 @@ function ticketHead(ticket) {
 
 function messageCard({ ticket, customer }) {
   return el('article', { className: 'card' },
-    el('div', { className: 'card-head' }, el('h2', {}, `Message from ${customer.name}`),
+    el('div', { className: 'card-head' }, el('div', { className: 'from' }, avatar(customer.name), el('h2', {}, `Message from ${customer.name}`)),
       el('span', { className: 'muted small' }, time(ticket.created_at))),
     el('p', { className: 'text message', id: 'ticket-body' }, ticket.body));
 }
@@ -400,7 +438,7 @@ function guardrails(run) {
 
 function triageCard({ run, triage_result: t }) {
   return el('article', { className: 'card', id: 'triage-card' }, el('h2', {}, 'Triage'),
-    el('div', { className: 'row' }, badge(words(t.category)),
+    el('div', { className: 'row' }, badge(words(t.category), TOPICS[t.category]),
       badge(`${t.priority} priority`, { high: 'warn', urgent: 'bad' }[t.priority]), escalation(t.should_escalate),
       t.sentiment && badge(`mood: ${t.sentiment}`)),
     run.guardrail_result.fallback_for_run && el('p', { className: 'notice' },
@@ -658,6 +696,9 @@ function renderEval() {
   ].filter(Boolean));
 }
 
+/** Bar colour: green only for a perfect score, red below half. */
+const grade = (rate) => (rate >= 1 ? 'full' : rate >= 0.5 ? 'part' : 'low');
+
 function evalSummary(run) {
   const s = run.summary;
   return el('article', { className: 'card', id: 'eval-summary' },
@@ -670,7 +711,7 @@ function evalSummary(run) {
     run.provider === 'mock' && el('p', { className: 'notice' }, 'This is the offline mock AI. Its keywords were written after reading these tickets, so the score is optimistic and says nothing about a real model.'),
     s && [el('div', { className: 'metrics' },
       METRICS.map(([key, name, count]) => el('div', {}, name, el('b', {}, `${s[key][count]}/${s[key].total}`),
-        el('progress', { max: s[key].total || 1, value: s[key][count], 'aria-label': name }))),
+        el('progress', { max: s[key].total || 1, value: s[key][count], className: grade(s[key][count] / s[key].total), 'aria-label': name }))),
       el('div', {}, 'AI errors', el('b', {}, s.cases.error)),
       el('div', {}, 'Average AI time', el('b', {}, s.average_latency_ms === null ? 'n/a' : `${s.average_latency_ms} ms`))),
     el('p', {}, `Answer checks: ${s.answer_requirements.passed} passed, ${s.answer_requirements.failed} failed, ${s.answer_requirements.manual_review} need a person to check, ${s.answer_requirements.not_checked} not checked because of an AI error.`)],

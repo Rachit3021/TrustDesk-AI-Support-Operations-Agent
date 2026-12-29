@@ -190,6 +190,23 @@ class WebPageTest {
         await(".home");
     }
 
+    @Test
+    void darkModeIsRememberedAfterRefreshAndSignOut() {
+        String before = (String) script("return document.documentElement.dataset.theme");
+        String other = before.equals("dark") ? "light" : "dark";
+        find(".login-theme").click();
+        assertThat(script("return document.documentElement.dataset.theme")).isEqualTo(other);
+
+        signIn(agentToken);
+        chrome.navigate().refresh();
+        waitUntil(() -> find("#logout").isDisplayed());
+        assertThat(script("return document.documentElement.dataset.theme")).isEqualTo(other);
+        find("#logout").click();
+        await("#token");
+        assertThat(script("return document.documentElement.dataset.theme")).isEqualTo(other);
+        assertThat(script("return sessionStorage.getItem('trustdesk.token')")).as("the token is gone").isNull();
+    }
+
     // ---------------------------------------------------------------- the whole action flow
 
     @Test
