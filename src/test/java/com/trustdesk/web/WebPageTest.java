@@ -13,6 +13,15 @@ import org.openqa.selenium.chrome.ChromeDriver;
 import org.openqa.selenium.chrome.ChromeOptions;
 import org.openqa.selenium.support.ui.WebDriverWait;
 import org.springframework.beans.factory.annotation.Autowired;
+import com.trustdesk.ticket.TicketRepository;
+import com.trustdesk.knowledge.KnowledgeSearchRepository;
+import com.trustdesk.run.AgentRunRepository;
+import org.springframework.transaction.support.TransactionTemplate;
+import com.trustdesk.ai.AiException;
+import com.trustdesk.triage.TriageService;
+import com.trustdesk.triage.TriagePromptBuilder;
+import com.trustdesk.triage.TriageReplyParser;
+import com.trustdesk.triage.TriageResultRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -38,6 +47,13 @@ class WebPageTest {
 
     @LocalServerPort int port;
     @Autowired JdbcTemplate jdbc;
+    @Autowired TicketRepository tickets;
+    @Autowired KnowledgeSearchRepository knowledge;
+    @Autowired TriagePromptBuilder prompts;
+    @Autowired TriageReplyParser parser;
+    @Autowired AgentRunRepository runs;
+    @Autowired TriageResultRepository results;
+    @Autowired TransactionTemplate transaction;
     @Value("${trustdesk.auth.users[0].token}") String agentToken;
     @Value("${trustdesk.auth.users[1].token}") String managerToken;
 
@@ -200,6 +216,21 @@ class WebPageTest {
 
         assertThat(script("return window.posts")).isEqualTo(1L);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM tool_actions WHERE ticket_id = ?", Integer.class, ticket)).isEqualTo(1);
+    }
+
+    @Test
+    void whenTheAiIsDownAnAttackIsStillRefusedAndThePageSaysTheAiFailed() {
+        String ticket = TestTickets.copy(jdbc, "tkt_9007");
+        new TriageService(tickets, knowledge, prompts, parser, request -> {
+            throw new AiException(AiException.Kind.TIMEOUT, "slow", null, null);
+        }, runs, results, transaction).triage(ticket);
+
+        signIn(agentToken);
+        openTicket(ticket);
+        waitForText("#triage-card .notice", "The AI failed (TIMEOUT)");
+        assertThat(find("#triage-card").getText()).contains("escalate to a human");
+        clickAndWait("draft", "#draft-card");
+        assertThat(find("#draft-card").getText()).contains("refused");
     }
 
     @Test

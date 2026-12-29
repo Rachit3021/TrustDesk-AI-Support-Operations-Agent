@@ -1,6 +1,9 @@
 # Starts TrustDesk with a real AI model through OpenRouter.
 # Reads four settings from .env in the project folder and never prints their values.
-# Usage: powershell -ExecutionPolicy Bypass -File scripts\run-real.ps1
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\run-real.ps1 [-Model <OpenRouter model name>]
+# -Model is used instead of TRUSTDESK_AI_MODEL from .env, for this run only.
+
+param([string]$Model)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -28,6 +31,7 @@ if (-not $settings.ContainsKey('OPENROUTER_API_KEY')) {
     exit 1
 }
 $settings['TRUSTDESK_AI_PROVIDER'] = 'openrouter'
+if ($Model) { $settings['TRUSTDESK_AI_MODEL'] = $Model }
 
 # Set for this run only: the old values come back when the app stops
 $before = @{}

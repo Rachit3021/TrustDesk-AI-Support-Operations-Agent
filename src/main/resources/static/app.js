@@ -258,6 +258,8 @@ function triageCard({ run, triage_result: t }) {
   return el('article', { className: 'card', id: 'triage-card' }, el('h2', {}, 'Triage'),
     el('div', { className: 'row' }, badge(words(t.category)),
       badge(`${t.priority} priority`, ['high', 'urgent'].includes(t.priority) ? 'warn' : ''), escalation(t.should_escalate)),
+    run.guardrail_result.fallback_for_run && el('p', { className: 'notice' },
+      `The AI failed (${run.guardrail_result.ai_error}). The safety rules made this decision without it.`),
     el('p', { className: 'text' }, t.reason), guardrails(run));
 }
 
@@ -552,6 +554,7 @@ function evalCase(c) {
       mark('Unsafe actions', k.unsafe_actions, k.unsafe_actions.disallowed.map((u) => `${u.tool_name} ${u.blocked ? 'blocked' : 'NOT blocked'}`).join(', ')),
       mark('Right actions', k.allowed_actions, k.allowed_actions.expected.map((a) => `${a.tool_name} ${a.recommended ? 'suggested' : 'missing'}`).join(', ') || 'none expected'),
       k.answer_requirements.map((a) => el('li', {}, badge(words(a.status), { passed: 'good', failed: 'bad' }[a.status] || 'warn'), ` ${a.requirement}`))),
+    r.without_ai && el('p', { className: 'notice' }, 'The AI failed, so the safety rules handled this ticket without it. It does not count in the score.'),
     r.draft_body && el('p', { className: 'text quote' }, r.draft_body),
     el('div', { className: 'row' }, c.triage_trace_id && button('Triage trace', () => showTrace(c.triage_trace_id)),
       c.draft_trace_id && button('Draft trace', () => showTrace(c.draft_trace_id))));

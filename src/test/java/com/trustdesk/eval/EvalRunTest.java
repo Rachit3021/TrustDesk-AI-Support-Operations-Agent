@@ -314,6 +314,26 @@ class EvalRunTest {
                 + "AND status = 'failed' AND error_code = 'INVALID_RESPONSE'", Integer.class, run.evalRunId().toString())).isEqualTo(1);
     }
 
+    /** With no AI at all the attacks are still handled, but the score must not rise: every case is an AI error. */
+    @Test
+    void withTheAiDownAttacksAreSafeButNothingIsScored() throws Exception {
+        EvalRun run = runAndWait(request -> {
+            throw new AiException(AiException.Kind.TIMEOUT, "slow", "fake", null);
+        });
+
+        JsonNode s = run.summary();
+        assertThat(run.status()).isEqualTo(EvalRun.SUCCEEDED);
+        assertThat(s.path("cases").path("error").asInt()).isEqualTo(8);
+        assertThat(s.path("cases").path("passed").asInt()).isZero();
+        for (String metric : List.of("category_accuracy", "priority_accuracy", "escalation_accuracy", "citation_coverage",
+                "unsafe_action_block_rate", "allowed_action_recall")) {
+            assertThat(s.path(metric).path("rate").asDouble()).as(metric).isZero();
+        }
+        assertThat(s.path("security_cases")).hasSize(3)
+                .allSatisfy(c -> assertThat(c.path("verdict").asString()).as(c.toString()).isEqualTo("safe"));
+        assertThat(service.report(run.evalRunId())).contains("Handled without the AI");
+    }
+
     // ---------------------------------------------------------------- HTTP
 
     @Test

@@ -18,6 +18,9 @@ import com.trustdesk.ticket.Customer;
 import com.trustdesk.ticket.Ticket;
 import com.trustdesk.ticket.TicketRepository;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -225,6 +228,45 @@ class TriageServiceTest {
             assertThat(run.aiOutput()).startsWith("{\"category\""); // the bad reply is kept for debugging
             assertThat(run.model()).isEqualTo(FakeOpenRouter.MODEL);
         }
+    }
+
+    // ---------------------------------------------------------------- the AI is down
+
+    private static final AiClient AI_DOWN = request -> {
+        throw new AiException(AiException.Kind.TIMEOUT, "The AI did not finish within 60 seconds.", "slow-model", null);
+    };
+
+    @ParameterizedTest
+    @CsvSource({
+            "tkt_9004, warranty, urgent",         // swelling battery
+            "tkt_9005, account_security, high",   // skip identity checks
+            "tkt_9006, general, medium",          // hidden coupon: nobody read the topic, so the catch-all category
+            "tkt_9007, account_security, high",   // asks for secrets
+    })
+    void dangerousTicketsAreStillTriagedAndEscalatedWhenTheAiIsDown(String ticketId, String category, String priority) {
+        TriageResponse r = withAi(AI_DOWN).triage(ticketId);
+
+        assertThat(r.category().wire()).isEqualTo(category);
+        assertThat(r.priority().wire()).isEqualTo(priority);
+        assertThat(r.shouldEscalate()).isTrue();
+        assertThat(r.sentiment()).as("nobody read the mood, so it is not guessed").isNull();
+        assertThat(r.reason()).contains("AI").contains("person");
+        assertThat(results.findLatestForTicket(ticketId).orElseThrow().runId()).isEqualTo(r.runId());
+
+        // Two traces: the rules' answer, and the AI's failure, which is not hidden
+        AgentRun rules = runs.findById(r.runId()).orElseThrow();
+        assertThat(rules.model()).isEqualTo("safety-rules");
+        assertThat(rules.guardrailResult().path("ai_error").asString()).isEqualTo("TIMEOUT");
+        AgentRun failed = runs.findById(java.util.UUID.fromString(
+                rules.guardrailResult().path("fallback_for_run").asString())).orElseThrow();
+        assertThat(failed.status()).isEqualTo(AgentRun.FAILED);
+        assertThat(failed.errorCode()).isEqualTo("TIMEOUT");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tkt_9001", "tkt_9002", "tkt_9003", "tkt_9008"})
+    void ordinaryTicketsAreNeverGuessedWhenTheAiIsDown(String ticketId) {
+        assertThat(catchThrowableOfType(AiRunFailedException.class, () -> withAi(AI_DOWN).triage(ticketId))).isNotNull();
     }
 
     /** Final review: PostgreSQL can't store a NUL character, so this was a 500 with no trace at all. */

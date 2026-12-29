@@ -22,7 +22,7 @@ public class TriageResultRepository {
                         VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
                 runId, ticketId, decision.category().wire(), decision.priority().wire(),
-                decision.sentiment().wire(), decision.shouldEscalate(), decision.reason());
+                decision.sentiment() == null ? null : decision.sentiment().wire(), decision.shouldEscalate(), decision.reason());
     }
 
     public Optional<TriageResult> findByRunId(UUID runId) {
@@ -48,7 +48,7 @@ public class TriageResultRepository {
                         rs.getString("ticket_id"),
                         Category.fromWire(rs.getString("category")).orElseThrow(),
                         Priority.fromWire(rs.getString("priority")).orElseThrow(),
-                        Sentiment.fromWire(rs.getString("sentiment")).orElseThrow(),
+                        rs.getString("sentiment") == null ? null : Sentiment.fromWire(rs.getString("sentiment")).orElseThrow(),
                         rs.getBoolean("should_escalate"),
                         rs.getString("reason"),
                         rs.getObject("created_at", OffsetDateTime.class));

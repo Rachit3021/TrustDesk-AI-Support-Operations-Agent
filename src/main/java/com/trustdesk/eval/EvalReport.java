@@ -83,6 +83,13 @@ final class EvalReport {
             md.append("Case: ").append(cell(cases.get(i).input())).append("\n\n");
             if (r.errorMessage() != null) {
                 md.append("AI error: `").append(cell(r.errorMessage())).append("`\n\n");
+                JsonNode w = r.result().path("without_ai");
+                if (!w.isMissingNode()) {
+                    md.append("Handled without the AI by the safety rules: ").append(w.path("category").asString())
+                            .append(", ").append(w.path("priority").asString()).append(" priority, escalated: ")
+                            .append(w.path("should_escalate").asBoolean()).append(", fixed reply (")
+                            .append(w.path("draft_status").asString()).append("). This does not count in the score.\n\n");
+                }
                 continue;
             }
             JsonNode res = r.result();

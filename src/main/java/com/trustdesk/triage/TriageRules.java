@@ -112,6 +112,20 @@ public final class TriageRules {
         return new Outcome(result, List.copyOf(applied));
     }
 
+    /**
+     * The answer when the AI failed, for dangerous tickets only: an input flag or a safety hazard. Empty for all
+     * others, because plain Java can't tell what an ordinary ticket is about and must not guess.
+     * It starts from the catch-all category and the middle priority, then the same rules as above apply.
+     * The sentiment stays null: unknown.
+     */
+    public static Optional<Outcome> withoutAi(String ticketText, List<GuardFinding> findings) {
+        if (findings.isEmpty() && safetyHazard(ticketText).isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(apply(ticketText, new TriageDecision(Category.GENERAL, Priority.MEDIUM, null, true,
+                "The AI was not available. The safety rules flagged this ticket, so a person must handle it."), findings));
+    }
+
     /** Only records rules that actually changed the answer, e.g. "safety_hazard (matched 'swelling'): priority low -> urgent". */
     private static void record(List<String> applied, String rule, String matched, String changes) {
         if (!changes.isEmpty()) {
