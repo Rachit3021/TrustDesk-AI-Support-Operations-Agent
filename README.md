@@ -17,7 +17,7 @@ You need JDK 21, Git, and Docker Desktop running. Google Chrome is needed only f
 1. Get the code and go into its folder:
 
    ```bash
-   git clone <this repository's URL> trustdesk
+   git clone https://github.com/Rachit3021/TrustDesk-AI-Support-Operations-Agent.git trustdesk
    cd trustdesk
    ```
 
