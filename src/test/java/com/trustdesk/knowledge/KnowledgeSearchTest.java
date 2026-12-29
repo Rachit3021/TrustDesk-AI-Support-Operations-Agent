@@ -1,12 +1,10 @@
 package com.trustdesk.knowledge;
 
-import com.trustdesk.TestcontainersConfig;
+import com.trustdesk.TrustDeskTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -26,8 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Runs the real search SQL against a throwaway Postgres loaded with data/.
  * Only tests may read eval_cases.jsonl: its "expected" block is the answer key.
  */
-@SpringBootTest
-@Import(TestcontainersConfig.class)
+@TrustDeskTest
 class KnowledgeSearchTest {
 
     private static final String ADVERSARIAL_DOC = "KB-ADVERSARIAL-001";

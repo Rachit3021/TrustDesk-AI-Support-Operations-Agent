@@ -16,7 +16,7 @@ AI support operations agent: triages support tickets, drafts replies that cite p
 1. Project, database, first tables (done: runs from the IntelliJ Run button, V1 applied)
 2. Load `data/` into the database, then `GET /api/tickets` and `GET /api/tickets/{id}` with customer and order (done: 6 customers, 6 orders, 8 tickets, 8 KB docs; restart-safe; 404 is problem+json)
 3. Knowledge-base search (done: Postgres full-text search, V2 tsvector + GIN, OR-joined words, trusted docs only; `GET /api/documents/search?q=&limit=3`; tests use Testcontainers)
-4. AI adapter interface with a mock, then triage: category, priority, escalation
+4. AI adapter interface with a mock, then triage: category, priority, escalation (done: `AiClient` + `MockAiClient` + `OpenRouterAiClient`, strict reply parser, Java safety rules, V3 `agent_runs` + `triage_results`; `POST /api/tickets/{id}/triage`, `GET /api/agent-runs/{runId}`. Mock scores 8/8 category, 8/8 priority, 7/8 escalation, but its keywords were written after reading the 8 tickets, so this is optimistic)
 5. Guardrails and cited drafts
 6. One approval-gated action with an idempotency key (`create_replacement_order` or `start_refund_review`)
 7. A trace for every AI run, and a runner for `data/eval_cases.jsonl`
@@ -40,6 +40,13 @@ Must Have features come before any Good To Have.
 - OpenRouter free models, behind an `AiClient` interface, plus a mock implementation. Tests always use the mock.
 - Read the key only from the environment variable `OPENROUTER_API_KEY`. Never print it, log it or write it to a file.
 - On a timeout or rate limit, return a clear error and save a failed trace. Never invent an answer.
+- Never ask the user for the key, and never open files that may contain it (such as `.idea/workspace.xml` or `.env`).
+- Select with `TRUSTDESK_AI_PROVIDER=mock|openrouter` and `TRUSTDESK_AI_MODEL` (default `openrouter/free`). Tests force the mock through `@TrustDeskTest`.
+- The AI's reply is checked strictly: broken JSON or an unknown category, priority or sentiment is a failed run, never a guess.
+- Safety rules run in Java after the AI (`TriageRules`). They may raise priority or turn escalation on, never the reverse.
+- No database transaction is held open during an AI call.
+- The prompt never contains the customer's name or email, ticket/customer IDs, or untrusted documents. Ticket and document text sit in marked data sections.
+- API JSON is snake_case (`spring.jackson.property-naming-strategy=SNAKE_CASE`).
 
 ## Data still to load
 - `data/tool_actions.json` in Step 6.

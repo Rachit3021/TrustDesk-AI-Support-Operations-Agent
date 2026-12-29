@@ -45,4 +45,23 @@ public class KnowledgeSearchRepository {
                         rs.getDouble("score")),
                 text, limit);
     }
+
+    /**
+     * Full text of the given documents, in the order given. Checks trusted = true again,
+     * so an untrusted ID can never be turned into document text, whoever passes it in.
+     */
+    public List<KnowledgeDocument> findTrusted(List<String> docIds) {
+        if (docIds.isEmpty()) {
+            return List.of();
+        }
+        List<KnowledgeDocument> found = jdbc.query("""
+                        SELECT doc_id, title, content FROM knowledge_documents
+                        WHERE trusted = true AND doc_id = ANY (?)
+                        """,
+                (rs, rowNum) -> new KnowledgeDocument(rs.getString("doc_id"), rs.getString("title"), rs.getString("content")),
+                (Object) docIds.toArray(String[]::new));
+        return docIds.stream()
+                .flatMap(id -> found.stream().filter(d -> d.docId().equals(id)))
+                .toList();
+    }
 }

@@ -13,7 +13,7 @@ public class TicketExceptionHandler {
     public ProblemDetail ticketNotFound(TicketNotFoundException e) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
         problem.setTitle("Ticket not found");
-        problem.setProperty("ticketId", e.ticketId());
+        problem.setProperty("ticket_id", e.ticketId());
         return problem;
     }
 }
