@@ -63,7 +63,7 @@ class PathBypassTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"/favicon.ico"})
-    void theFaviconIsPublicEvenThoughThereIsNoFileYet(String path) throws Exception {
-        assertThat(get(path).statusCode()).as(path).isNotEqualTo(401);
+    void theFaviconIsPublic(String path) throws Exception {
+        assertThat(get(path).statusCode()).as(path).isEqualTo(200);
     }
 }

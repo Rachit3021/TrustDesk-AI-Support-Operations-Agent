@@ -18,8 +18,8 @@ public class TicketController {
     }
 
     @GetMapping
-    public List<Ticket> listTickets() {
-        return repository.findAllTickets();
+    public List<TicketListItem> listTickets() {
+        return repository.findTicketList();
     }
 
     @GetMapping("/{ticketId}")

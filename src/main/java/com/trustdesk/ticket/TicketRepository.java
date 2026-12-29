@@ -27,9 +27,33 @@ public class TicketRepository {
         this.json = json;
     }
 
-    public List<Ticket> findAllTickets() {
-        return jdbc.query("SELECT " + TICKET_COLUMNS + " FROM tickets ORDER BY created_at, ticket_id",
-                this::mapTicket);
+    /** Every ticket with the stage of the work on it: newest triage, newest draft, and its live action if any. */
+    public List<TicketListItem> findTicketList() {
+        return jdbc.query("""
+                SELECT t.ticket_id, t.customer_id, t.order_id, t.channel, t.subject, t.body, t.created_at, t.status,
+                       c.name AS customer_name, tr.category, tr.priority, tr.should_escalate AS escalated,
+                       CASE
+                           WHEN a.status = 'approval_required' THEN 'needs_approval'
+                           WHEN a.status = 'approved' THEN 'ready_to_execute'
+                           WHEN a.status = 'executed' THEN 'executed'
+                           WHEN tr.ticket_id IS NULL THEN 'needs_triage'
+                           WHEN d.ticket_id IS NULL OR d.created_at < tr.created_at THEN 'needs_draft'
+                           WHEN d.recommended_actions @> '[{"tool_name": "create_replacement_order"}]'
+                             OR d.recommended_actions @> '[{"tool_name": "start_refund_review"}]' THEN 'action_suggested'
+                           WHEN d.should_escalate THEN 'with_a_person'
+                           ELSE 'draft_ready'
+                       END AS stage
+                FROM tickets t
+                JOIN customers c ON c.customer_id = t.customer_id
+                LEFT JOIN LATERAL (SELECT * FROM triage_results r WHERE r.ticket_id = t.ticket_id
+                                   ORDER BY r.created_at DESC, r.run_id LIMIT 1) tr ON true
+                LEFT JOIN LATERAL (SELECT * FROM drafts x WHERE x.ticket_id = t.ticket_id
+                                   ORDER BY x.created_at DESC, x.draft_id LIMIT 1) d ON true
+                LEFT JOIN LATERAL (SELECT status FROM tool_actions x WHERE x.ticket_id = t.ticket_id
+                                     AND x.status IN ('approval_required', 'approved', 'executed') LIMIT 1) a ON true
+                ORDER BY t.created_at, t.ticket_id
+                """, (rs, n) -> new TicketListItem(mapTicket(rs, n), rs.getString("customer_name"), rs.getString("category"),
+                rs.getString("priority"), rs.getObject("escalated", Boolean.class), rs.getString("stage")));
     }
 
     public Optional<Ticket> findTicket(String ticketId) {

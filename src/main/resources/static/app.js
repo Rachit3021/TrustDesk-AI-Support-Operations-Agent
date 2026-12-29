@@ -89,6 +89,9 @@ const state = {
   me: null,
   tickets: [],
   ticketId: null,
+  search: '',
+  filter: 'all',
+  tab: 'work',         // the open tab of the selected ticket: work or history
   data: null,          // { detail, runs, actions } of the selected ticket
   busy: new Map(),     // ticket id -> what we are waiting for; its buttons are disabled meanwhile
   errors: new Map(),   // ticket id -> last error
@@ -115,6 +118,7 @@ async function signIn(token) {
   $('user-name').textContent = state.me.name;
   $('user-role').textContent = state.me.role;
   await loadTickets();
+  route();
 }
 
 /** Forgets the token and reloads, so nothing from this user stays in memory. */
@@ -137,21 +141,89 @@ async function loadTickets() {
   try {
     state.tickets = await api('GET', '/api/tickets');
     renderTicketList();
+    if (!state.ticketId) renderHome();
   } catch (e) {
     $('ticket-list').replaceChildren(errorBox(e.message), button('Try again', loadTickets));
   }
 }
 
+/** After a change: brings the statuses in the list up to date. If that fails, the old list stays. */
+async function refreshTickets() {
+  try {
+    state.tickets = await api('GET', '/api/tickets');
+    renderTicketList();
+  } catch { /* the ticket itself already shows the error */ }
+}
+
+/** The server's stage of a ticket: the label, its colour, and the filter it belongs to. */
+const STAGES = {
+  needs_triage: ['Needs triage', '', 'todo'],
+  needs_draft: ['Needs draft', '', 'todo'],
+  action_suggested: ['Action suggested', '', 'todo'],
+  ready_to_execute: ['Ready to execute', '', 'todo'],
+  needs_approval: ['Needs approval', 'warn', 'approval'],
+  with_a_person: ['With a person', 'bad', 'handled'],
+  draft_ready: ['Draft ready', 'good', 'handled'],
+  executed: ['Executed', 'good', 'handled'],
+};
+const FILTERS = [['all', 'All'], ['todo', 'To do'], ['approval', 'Approval'], ['handled', 'Handled']];
+
+const inFilter = (t, filter) => filter === 'all' || STAGES[t.stage][2] === filter;
+const countIn = (filter) => state.tickets.filter((t) => inFilter(t, filter)).length;
+
+function setFilter(filter) {
+  state.filter = filter;
+  renderTicketList();
+}
+
 function renderTicketList() {
-  $('ticket-list').replaceChildren(...state.tickets.map((t) => button('', () => selectTicket(t.ticket_id),
-    { className: 'ticket-row', id: `row-${t.ticket_id}`, 'aria-current': t.ticket_id === state.ticketId && 'true' })));
-  state.tickets.forEach((t, i) => $('ticket-list').children[i].append(
-    el('span', { className: 'subject' }, t.subject), el('span', { className: 'muted small' }, `${t.ticket_id} · ${t.channel} · ${t.status}`)));
+  $('filters').replaceChildren(...FILTERS.map(([key, name]) => button([name, ' ', el('span', { className: 'count' }, countIn(key))],
+    () => setFilter(key), { className: 'filter', 'aria-pressed': String(state.filter === key) })));
+  const search = state.search.trim().toLowerCase();
+  const shown = state.tickets.filter((t) => inFilter(t, state.filter)
+    && [t.subject, t.customer_name, t.ticket_id].some((text) => text.toLowerCase().includes(search)));
+  $('ticket-list').replaceChildren(...shown.map(ticketRow));
+  if (!shown.length) {
+    $('ticket-list').append(el('div', { className: 'none' }, el('p', { className: 'muted' }, 'No tickets match.'),
+      button('Show all tickets', () => { state.search = ''; $('search').value = ''; setFilter('all'); })));
+  }
+}
+
+function ticketRow(t) {
+  const [label, kind] = STAGES[t.stage];
+  return el('a', { className: 'ticket-row', id: `row-${t.ticket_id}`, href: ticketLink(t.ticket_id),
+    'aria-current': t.ticket_id === state.ticketId && 'true' },
+  el('span', { className: 'subject' }, t.subject),
+  el('span', { className: 'muted small' }, `${t.customer_name} · ${t.ticket_id}`),
+  el('span', { className: 'tags' }, badge(label, kind),
+    ['high', 'urgent'].includes(t.priority) && badge(t.priority, t.priority === 'urgent' ? 'bad' : 'warn')));
+}
+
+/** The start page: what needs attention, and how the work goes. */
+function renderHome() {
+  const manager = state.me.role === 'manager';
+  const tile = (filter, name, hint) => button([el('b', {}, countIn(filter)), el('strong', {}, name), el('span', { className: 'muted small' }, hint)],
+    () => setFilter(filter), { className: 'tile' });
+  const tiles = [tile('todo', 'To do', 'Triage, draft or act'), tile('approval', 'Waiting for approval', manager ? 'You decide these' : 'A manager decides these'),
+    tile('handled', 'Handled', 'Drafted, executed or with a person')];
+  if (manager) tiles.unshift(tiles.splice(1, 1)[0]); // a manager's own work comes first
+  $('ticket').replaceChildren(el('div', { className: 'home' },
+    el('h1', {}, 'Your tickets'),
+    el('p', { className: 'muted' }, 'Pick a group to filter the list, or open a ticket.'),
+    el('div', { className: 'tiles' }, tiles),
+    el('h2', {}, 'How a ticket moves'),
+    el('ol', { className: 'how' },
+      el('li', {}, el('strong', {}, 'Triage'), 'The AI sorts it by topic and urgency. Attacks and safety hazards go to a person.'),
+      el('li', {}, el('strong', {}, 'Draft'), 'The AI writes a reply that cites policy. It is checked before you see it.'),
+      el('li', {}, el('strong', {}, 'Approval'), 'If an action fits, an agent requests it and a manager decides.'),
+      el('li', {}, el('strong', {}, 'Executed'), 'The approved action runs. In this demo it is simulated.'))));
 }
 
 async function selectTicket(id) {
   state.ticketId = id;
   state.data = null;
+  state.tab = 'work';
+  window.scrollTo(0, 0);
   renderTicketList();
   renderTicket();
   await loadTicket(id);
@@ -184,7 +256,7 @@ async function change(label, call) {
     state.errors.set(id, e.message);
   }
   // Also after a failure: a failed AI run has a trace, and someone else may have changed the action
-  await loadTicket(id);
+  await Promise.all([loadTicket(id), refreshTickets()]);
   state.busy.delete(id);
   if (state.ticketId === id) renderTicket();
 }
@@ -199,7 +271,7 @@ function renderTicket() {
     busy && el('p', { className: 'notice working', role: 'status' }, `${busy}…`),
   ].filter(Boolean);
   if (!state.data) {
-    box.replaceChildren(...messages, state.errors.has(id)
+    box.replaceChildren(backLink(), ...messages, state.errors.has(id)
       ? button('Try again', () => { state.errors.delete(id); selectTicket(id); }) : el('p', { className: 'muted' }, 'Loading…'));
     return;
   }
@@ -214,18 +286,57 @@ function renderTicket() {
       button('Generate draft', () => change('Writing the draft', (t) => api('POST', `/api/tickets/${encodeURIComponent(t)}/draft-reply`)),
         { id: 'draft', className: triage && !draftIsCurrent ? 'primary' : '', disabled: !!busy || !triage }),
       button('Refresh', () => change('Refreshing', async () => {}), { disabled: !!busy }));
+  const tab = (key, name) => button(name, () => { state.tab = key; renderTicket(); },
+    { id: `ticket-tab-${key}`, 'aria-current': state.tab === key && 'true' });
   box.replaceChildren(
-    ticketHead(detail.ticket, toolbar),
-    progressSteps(triage, draft, actions),
+    backLink(),
+    ticketHead(detail.ticket),
+    el('div', { className: 'card guide' },
+      el('div', {}, progressSteps(triage, draft, actions), nextStep(triage, draftIsCurrent ? draft : null, actions, !!busy)), toolbar),
     ...messages,
+    el('div', { className: 'tabs', role: 'group', 'aria-label': 'Ticket sections' },
+      tab('work', 'Conversation'), tab('history', `History (${runs.length})`)),
     el('div', { className: 'workspace' },
-      el('div', {},
+      el('div', { hidden: state.tab !== 'work' },
         messageCard(detail),
         triage && triageCard(triage),
         draft && draftCard(draft, triage),
-        actionsCard(draft, actions, !!busy),
-        tracesCard(runs)),
+        actionsCard(draft, actions, !!busy)),
+      el('div', { hidden: state.tab !== 'history' }, tracesCard(runs)),
       contextCards(detail)));
+}
+
+const backLink = () => el('a', { className: 'back', href: '#/tickets' }, '← All tickets');
+
+/** One sentence on what to do now, and a button that jumps there when it is further down the page. */
+function nextStep(triage, draft, actions, busy) {
+  const live = actions.find((a) => LIVE.includes(a.status));
+  const manager = state.me.role === 'manager';
+  let text;
+  let jumpTo; // selector of the control to use next
+  if (live?.status === 'executed') text = 'Done. The action was executed (simulated).';
+  else if (live?.status === 'approved') {
+    text = 'Approved. Execute the action to finish.';
+    jumpTo = ['Go to the action', '.action button.primary'];
+  } else if (live && manager && live.requested_by !== state.me.name) {
+    text = 'This needs your decision. Check the request, then approve or reject it.';
+    jumpTo = ['Review the request', '.action input'];
+  } else if (live) text = 'Waiting for a manager to approve the action.';
+  else if (!triage) text = 'Start with triage: the AI sorts the ticket by topic and urgency.';
+  else if (!draft) text = 'Now generate a draft reply that cites policy.';
+  else if (draft.draft.recommended_actions.some((r) => REQUESTABLE.includes(r.tool_name))) {
+    text = 'The draft is ready. If the suggested action is right, request it.';
+    jumpTo = ['Go to the action', '.recommendation input'];
+  } else if (draft.draft.should_escalate) text = 'A person must take over this ticket.';
+  else text = 'The draft is ready for a person to check.';
+  return el('div', { className: 'next' }, el('p', {}, text),
+    jumpTo && button(jumpTo[0], () => {
+      state.tab = 'work';
+      renderTicket();
+      const control = document.querySelector(`#actions-card ${jumpTo[1]}`);
+      control?.scrollIntoView({ block: 'center' });
+      control?.focus({ preventScroll: true });
+    }, { id: 'jump', className: 'primary', disabled: busy }));
 }
 
 const isStale = (draft, triage) => !!triage && new Date(draft.draft.created_at) < new Date(triage.triage_result.created_at);
@@ -246,10 +357,10 @@ function progressSteps(triage, draft, actions) {
       el('span', { className: 'dot', 'aria-label': done && 'done' }, done ? '✓' : i + 1), name)));
 }
 
-function ticketHead(ticket, toolbar) {
+function ticketHead(ticket) {
   return el('header', { className: 'ticket-head' },
     el('div', {}, el('h1', { id: 'ticket-subject' }, ticket.subject),
-      el('p', { className: 'muted small' }, `${ticket.ticket_id} · ${ticket.channel} · ${ticket.status}`)), toolbar);
+      el('p', { className: 'muted small' }, `${ticket.ticket_id} · by ${ticket.channel} · ${ticket.status}`)));
 }
 
 function messageCard({ ticket, customer }) {
@@ -283,8 +394,8 @@ function guardrails(run) {
     ...(g.output_violations || []).map((v) => ['Draft rejected', v]),
     ...(g.rules_applied || []).map((r) => ['Safety rule', r])].filter(Boolean)
     .map(([name, value]) => el('li', {}, badge(name, 'warn'), ` ${value}`));
-  return el('div', { className: 'guardrails' }, el('h3', {}, 'Guardrails'),
-    flags.length + others.length ? el('ul', {}, flags, others) : el('p', { className: 'muted' }, 'Nothing flagged.'));
+  if (!flags.length && !others.length) return el('p', { className: 'guardrails muted small' }, 'Safety checks: nothing flagged.');
+  return el('div', { className: 'guardrails' }, el('h3', {}, 'Safety checks'), el('ul', {}, flags, others));
 }
 
 function triageCard({ run, triage_result: t }) {
@@ -601,6 +712,32 @@ function evalCase(c) {
 
 // ---------------------------------------------------------------- start
 
+// Each ticket and the evaluation have their own address (#/tickets/<id>, #/evaluation),
+// so Back, Refresh and links work. route() shows whatever the address says.
+
+const ticketLink = (id) => `#/tickets/${encodeURIComponent(id)}`;
+
+function route() {
+  if (!state.me) return;
+  const [, view, rawId] = location.hash.split('/');
+  if (view === 'evaluation') {
+    document.title = 'Evaluation · TrustDesk';
+    showTab('eval');
+    return;
+  }
+  let id = null;
+  try { id = rawId ? decodeURIComponent(rawId) : null; } catch { /* a broken address shows the start page */ }
+  document.title = id ? `${id} · TrustDesk` : 'TrustDesk';
+  showTab('tickets');
+  $('tickets-view').classList.toggle('open', !!id); // on a phone: the list or the ticket, not both
+  if (id && id !== state.ticketId) selectTicket(id);
+  if (!id) {
+    state.ticketId = null;
+    renderTicketList();
+    renderHome();
+  }
+}
+
 function showTab(name) {
   $('tickets-view').hidden = name !== 'tickets';
   $('eval-view').hidden = name !== 'eval';
@@ -611,8 +748,13 @@ function showTab(name) {
   if (name === 'eval') loadEval();
 }
 
-$('tab-tickets').addEventListener('click', () => showTab('tickets'));
-$('tab-eval').addEventListener('click', () => showTab('eval'));
+// From the evaluation: back to the open ticket. From a ticket: to the start page.
+$('tab-tickets').addEventListener('click', () => {
+  location.hash = $('tickets-view').hidden && state.ticketId ? ticketLink(state.ticketId) : '#/tickets';
+});
+$('tab-eval').addEventListener('click', () => { location.hash = '#/evaluation'; });
+window.addEventListener('hashchange', route);
+$('search').addEventListener('input', (e) => { state.search = e.target.value; renderTicketList(); });
 $('logout').addEventListener('click', () => signOut());
 $('dialog-close').addEventListener('click', () => $('dialog').close());
 $('login-form').addEventListener('submit', async (event) => {

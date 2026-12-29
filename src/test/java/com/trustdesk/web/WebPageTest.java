@@ -139,6 +139,57 @@ class WebPageTest {
         assertThat(script("return sessionStorage.length")).isEqualTo(0L);
     }
 
+    // ---------------------------------------------------------------- finding your way
+
+    @Test
+    void searchFiltersAndStatusesShowWhichTicketsNeedWork() {
+        String ticket = TestTickets.copy(jdbc, "tkt_9001");
+        signIn(agentToken);
+        await("#row-" + ticket);
+        assertThat(text("#row-" + ticket)).contains("Needs triage", "Aisha Rao");
+
+        type("#search", ticket.toUpperCase());
+        waitUntil(() -> chrome.findElements(By.cssSelector(".ticket-row")).size() == 1);
+        openTicket(ticket);
+        clickAndWait("triage", "#triage-card");
+        waitForText("#row-" + ticket, "Needs draft");
+
+        chrome.findElement(By.xpath("//*[@id='filters']/button[starts-with(., 'Handled')]")).click();
+        waitForText("#ticket-list", "No tickets match.");
+        chrome.findElement(By.xpath("//button[.='Show all tickets']")).click();
+        waitUntil(() -> chrome.findElements(By.cssSelector(".ticket-row")).size() > 1);
+    }
+
+    @Test
+    void refreshBackAndSigningInAgainKeepYourPlace() {
+        String ticket = TestTickets.copy(jdbc, "tkt_9001");
+        signIn(agentToken);
+        await(".home");
+        openTicket(ticket);
+
+        chrome.navigate().refresh();
+        await("#ticket-body");
+        assertThat(text(".ticket-head")).contains(ticket);
+
+        find("#tab-eval").click();
+        await("#start-eval");
+        chrome.navigate().back();
+        await("#ticket-body");
+
+        find("#logout").click();
+        await("#token");
+        signIn(managerToken);
+        await("#ticket-body");
+        assertThat(text(".ticket-head")).as("the manager lands on the ticket the agent had open").contains(ticket);
+
+        find("#ticket-tab-history").click();
+        waitUntil(() -> find("#traces").isDisplayed() && !find("#ticket-body").isDisplayed());
+        find(".brand").click();
+        await(".home");
+        chrome.navigate().to("http://localhost:" + port + "/#/tickets/%ZZ");
+        await(".home");
+    }
+
     // ---------------------------------------------------------------- the whole action flow
 
     @Test

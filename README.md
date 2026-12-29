@@ -219,7 +219,7 @@ Every `/api` request needs `Authorization: Bearer <token>`. Errors are `applicat
 | Method and path | What it does | Example |
 |---|---|---|
 | `GET /api/me` | Your name and role | `GET /api/me` → `{"name":"demo.agent","role":"agent"}` |
-| `GET /api/tickets` | All tickets | `GET /api/tickets` |
+| `GET /api/tickets` | All tickets, each with its customer name, latest category and priority, and `stage` (such as `needs_triage` or `needs_approval`) | `GET /api/tickets` |
 | `GET /api/tickets/{id}` | Ticket, customer and order | `GET /api/tickets/tkt_9001` |
 | `POST /api/tickets/{id}/triage` | Triage with the AI | `POST /api/tickets/tkt_9001/triage` |
 | `POST /api/tickets/{id}/draft-reply` | Draft a reply (409 before triage) | `POST /api/tickets/tkt_9001/draft-reply` |

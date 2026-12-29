@@ -7,6 +7,7 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
   <title>TrustDesk</title>
+  <link rel="icon" href="/favicon.ico">
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
 </head>
@@ -34,7 +35,7 @@
 
   <div id="app" hidden>
     <header class="topbar">
-      <strong class="brand">TrustDesk</strong>
+      <a class="brand" href="#/tickets" aria-label="TrustDesk, all tickets">TrustDesk</a>
       <nav aria-label="Main">
         <button id="tab-tickets" type="button" aria-current="page">Tickets</button>
         <button id="tab-eval" type="button">Evaluation</button>
@@ -43,17 +44,16 @@
       <button id="logout" type="button">Sign out</button>
     </header>
 
-    <main id="tickets-view" class="columns">
+    <main id="tickets-view" class="columns" hidden>
       <section aria-label="Tickets" class="sidebar">
-        <h2>Tickets</h2>
+        <div class="finder">
+          <h2>Tickets</h2>
+          <input id="search" type="search" aria-label="Search tickets" placeholder="Search subject, customer or ID" autocomplete="off">
+          <div id="filters" role="group" aria-label="Show"></div>
+        </div>
         <div id="ticket-list"></div>
       </section>
-      <section id="ticket" aria-label="Selected ticket">
-        <div class="empty">
-          <h1>Choose a ticket to start</h1>
-          <p class="muted">The AI sorts the ticket and drafts a reply that cites policy. It can suggest an action, but a manager must approve it before anything runs.</p>
-        </div>
-      </section>
+      <section id="ticket" aria-label="Selected ticket"></section>
     </main>
 
     <main id="eval-view" hidden></main>
