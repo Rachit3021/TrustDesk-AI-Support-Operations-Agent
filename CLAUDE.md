@@ -15,7 +15,7 @@ AI support operations agent: triages support tickets, drafts replies that cite p
 ## Build order
 1. Project, database, first tables (done: runs from the IntelliJ Run button, V1 applied)
 2. Load `data/` into the database, then `GET /api/tickets` and `GET /api/tickets/{id}` with customer and order (done: 6 customers, 6 orders, 8 tickets, 8 KB docs; restart-safe; 404 is problem+json)
-3. Knowledge-base search (keyword search is enough)
+3. Knowledge-base search (done: Postgres full-text search, V2 tsvector + GIN, OR-joined words, trusted docs only; `GET /api/documents/search?q=&limit=3`; tests use Testcontainers)
 4. AI adapter interface with a mock, then triage: category, priority, escalation
 5. Guardrails and cited drafts
 6. One approval-gated action with an idempotency key (`create_replacement_order` or `start_refund_review`)
