@@ -10,6 +10,8 @@ The AI only suggests. Java rules decide what is allowed, and people decide what 
 
 Built with Java 21, Spring Boot 4.2, PostgreSQL 16 and a plain HTML/CSS/JavaScript page.
 
+**[Try the online demo](https://rachit3021.github.io/TrustDesk-AI-Support-Operations-Agent/)**: no setup needed. GitHub Pages can only host files, so the demo replays answers recorded from the real app with its mock AI. To use the app itself, follow the setup below.
+
 ## Setup
 
 You need JDK 21, Git, and Docker Desktop running. Google Chrome is needed only for the web page tests.
@@ -56,6 +58,17 @@ Stop the app with Ctrl+C and the database with `docker compose stop`. `docker co
 5. Open **AI run traces** on any ticket, then run the **Evaluation** tab.
 
 An executed action blocks its order for good. To repeat the demo, use `docker compose down -v` and start again.
+
+### How the online demo is made
+
+On every push to `main`, the GitHub Actions workflow `.github/workflows/pages.yml`:
+
+1. starts the real app with the mock AI and an empty database
+2. runs `demo/record.mjs`, which triages and drafts every ticket, takes the suggested actions through each step, runs the evaluation, and saves the answers
+3. runs `demo/build.mjs`, which copies the app's own page and adds `demo/demo.js`
+4. publishes the result to GitHub Pages
+
+`demo.js` answers the page's calls from the recording, so the demo has one fixed answer for each step and nothing leaves the browser. If any step gives an unexpected answer, nothing is published. The workflow uses no secrets. For a copy of this repository, first choose **Settings > Pages > Source: GitHub Actions**.
 
 ### Demo tokens
 

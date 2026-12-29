@@ -1,0 +1,8 @@
+/* Only for the online demo. The colours come from app.css. */
+.demo-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .3rem 1rem; padding: .45rem 1rem; background: var(--warn-bg); color: var(--warn); font-size: .88rem; text-align: center; }
+.demo-banner a { color: inherit; font-weight: 600; }
+.demo-banner button { padding: .2rem .7rem; border-color: currentColor; background: transparent; color: inherit; font-size: .85rem; }
+.demo-banner button:hover:not(:disabled) { background: var(--card); color: inherit; }
+.demo-enter { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; margin: 1rem 0; }
+.demo-enter button { width: 100%; margin: 0; }
+.login .login-theme { top: 4.2rem; }

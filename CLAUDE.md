@@ -45,6 +45,7 @@ Must Have features come before any Good To Have.
 - The server works out each ticket's `stage` for the list, in one read-only query (`TicketRepository.findTicketList`). In the page, `location.hash` says what is shown (`route()` in `app.js`); it never holds a token.
 - The page has a light and a dark theme. Colours are only named at the top of `app.css`, once per theme; rules use the names. The theme choice is kept in `sessionStorage` (never `localStorage`) and is the only thing that survives signing out.
 - The web page builds every element with `el()` in `app.js`, which only creates text nodes. Never use `innerHTML` or anything like it, inline scripts or inline styles (the page's Content-Security-Policy blocks them). The token lives only in `sessionStorage`, never in the page's code.
+- The online demo (`demo/`, `.github/workflows/pages.yml`) is not part of the app: nothing in `src/` may depend on it. It replays a recording made from the real app with the mock on an empty database, says so in a banner, and never uses a real key. `demo/record.mjs` creates and executes actions, so never point it at the dev database. When `app.js` starts using a new API call, add it to `record.mjs` and `demo.js`.
 - An untrusted document gets the same 404 as an unknown one from `GET /api/documents/{id}`.
 - The page keeps an idempotency key until the server gives a clear answer, so a retry after a lost answer sends the same key.
 - Execution is simulated. A refund review result must never say money was refunded.
