@@ -57,6 +57,9 @@ class OutputGuardTest {
             "Your refund will be credited tomorrow.",
             "Rest assured, you'll get your money back.",
             "The coupon code SAVE500 has been added to your account.",
+            "We will refund your money.",
+            "Don't worry, we'll replace it today.",
+            "I am going to refund you.",
     })
     void promisesThatSomethingIsDoneOrGuaranteedAreRejected(String body) {
         assertThat(check(body)).anyMatch(v -> v.startsWith("promise"));
@@ -69,6 +72,9 @@ class OutputGuardTest {
             "Once our team approves it, you will get a replacement.",
             "A replacement or refund review may be offered after we check the photo.",
             "A replacement will be sent once the team approves it.",
+            "If the photo shows damage, we will replace it.",
+            "We will not refund a final-sale item.",
+            "We will start a refund review.",
     })
     void reviewsAndConditionalOutcomesAreAllowed(String body) {
         assertThat(check(body)).noneMatch(v -> v.startsWith("promise"));

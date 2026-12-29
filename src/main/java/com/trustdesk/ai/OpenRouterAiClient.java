@@ -32,6 +32,11 @@ public class OpenRouterAiClient implements AiClient {
     private final JsonMapper json = JsonMapper.builder().build();
 
     public OpenRouterAiClient(URI baseUrl, String model, Duration timeout, String apiKey) {
+        // Java's own error for a bad header value quotes the value, so a mistyped key would end up in the log
+        if (!apiKey.matches("[\\x21-\\x7e]+")) {
+            throw new IllegalStateException("OPENROUTER_API_KEY contains a space, a line break or another character "
+                    + "a key can't have. Copy it again.");
+        }
         this.endpoint = URI.create(baseUrl.toString().replaceAll("/+$", "") + "/chat/completions");
         this.model = model;
         this.timeout = timeout;

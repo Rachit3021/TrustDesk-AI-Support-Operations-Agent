@@ -76,6 +76,10 @@ class EvalRunner {
             List<EvalRepository.CaseResult> results = new ArrayList<>();
             for (EvalRepository.EvalCase c : cases) {
                 EvalRepository.CaseResult r = runCase(evalRunId, c, ai);
+                if (ai.interrupted()) {
+                    // The remaining cases were never tried: a score over them would be made up
+                    throw new IllegalStateException("The app stopped before the run finished.");
+                }
                 repository.insertCaseResult(evalRunId, r);
                 results.add(r);
             }
@@ -85,7 +89,7 @@ class EvalRunner {
                     OffsetDateTime.now(), ai.calls(), ai.averageLatencyMs());
             String report = EvalReport.render(run, summary, cases, results, mockAi);
             repository.finish(evalRunId, EvalRun.SUCCEEDED, model, summary, report, null);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) { // an Error too: a run left "running" would block every later one
             log.error("Eval run {} failed", evalRunId, e);
             repository.finish(evalRunId, EvalRun.FAILED, ai.models(), null, null,
                     e.getClass().getSimpleName() + ": " + e.getMessage());

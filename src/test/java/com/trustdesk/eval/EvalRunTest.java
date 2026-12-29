@@ -12,6 +12,7 @@ import com.trustdesk.auth.AuthUser;
 import com.trustdesk.auth.BearerTokenFilter;
 import com.trustdesk.draft.DraftService;
 import com.trustdesk.triage.TriageService;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -232,6 +233,63 @@ class EvalRunTest {
         assertThat(run.status()).isEqualTo(EvalRun.FAILED);
         assertThat(run.errorMessage()).contains("Interrupted");
         assertThat(run.finishedAt()).isNotNull();
+    }
+
+    // Step 8 review: a run must never stay "running", and a cut-off run must never look finished
+
+    private EvalRun waitBriefly(UUID id) throws InterruptedException {
+        for (int i = 0; i < 80 && repository.findRun(id).orElseThrow().status().equals(EvalRun.RUNNING); i++) {
+            Thread.sleep(100);
+        }
+        return repository.findRun(id).orElseThrow();
+    }
+
+    @Test
+    void aRunThatBreaksWithAJavaErrorIsMarkedFailedNotStuck() throws Exception {
+        UUID id = service.start("test.runner", request -> {
+            throw new StackOverflowError("broken");
+        });
+        try {
+            assertThat(waitBriefly(id).status()).isEqualTo(EvalRun.FAILED);
+        } finally {
+            repository.failInterrupted();
+        }
+    }
+
+    @Test
+    void aRunNobodyIsRunningDoesNotBlockANewOne() throws Exception {
+        UUID orphan = UUID.randomUUID();
+        repository.insertRunning(orphan, "mock", "lost.runner"); // its ending could not be saved, for example
+        try {
+            EvalRun next = runAndWait(new MockAiClient());
+
+            assertThat(next.status()).isEqualTo(EvalRun.SUCCEEDED);
+            assertThat(repository.findRun(orphan).orElseThrow().status()).isEqualTo(EvalRun.FAILED);
+        } finally {
+            repository.failInterrupted();
+        }
+    }
+
+    /** At shutdown the thread is interrupted. The remaining cases were never tried, so there is no score to show. */
+    @RepeatedTest(5) // it used to depend on timing
+    void anInterruptedRunIsFailedAndHasNoScore() throws Exception {
+        MockAiClient mock = new MockAiClient();
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        UUID id = service.start("test.runner", request -> {
+            if (calls.incrementAndGet() >= 3) {
+                Thread.currentThread().interrupt(); // what OpenRouterAiClient does when it is interrupted
+                throw new AiException(AiException.Kind.PROVIDER_ERROR, "The AI call was interrupted.");
+            }
+            return mock.complete(request);
+        });
+        try {
+            EvalRun run = waitBriefly(id);
+            assertThat(run.status()).isEqualTo(EvalRun.FAILED);
+            assertThat(run.summary()).isNull();
+            assertThat(calls.get()).as("no more calls after the interrupt").isEqualTo(3);
+        } finally {
+            repository.failInterrupted();
+        }
     }
 
     // ---------------------------------------------------------------- HTTP

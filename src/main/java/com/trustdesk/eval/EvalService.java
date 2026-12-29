@@ -14,7 +14,10 @@ import org.springframework.web.ErrorResponseException;
 
 import java.time.Duration;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -33,6 +36,8 @@ public class EvalService {
     private final int maxCallsPerMinute;
     private final ExecutorService background = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("eval-run-", 0).factory());
+    /** The runs this app is really working on now. A "running" row that isn't here lost its runner. */
+    private final Set<UUID> active = ConcurrentHashMap.newKeySet();
 
     public EvalService(EvalRepository repository, EvalRunner runner, AiClient ai, AiProperties aiProperties,
                        @Value("${trustdesk.eval.max-calls-per-minute:19}") int maxCallsPerMinute) {
@@ -50,25 +55,61 @@ public class EvalService {
     /** With a given AI client: the app's own, or a fake one in tests. Returns at once; the run goes on in the background. */
     UUID start(String startedBy, AiClient client) {
         UUID runId = UUID.randomUUID();
+        active.add(runId); // before the row exists, so another request never takes this run for an abandoned one
         try {
-            repository.insertRunning(runId, provider, startedBy);
+            try {
+                repository.insertRunning(runId, provider, startedBy);
+            } catch (DuplicateKeyException e) {
+                if (!failAbandonedRun()) {
+                    throw e;
+                }
+                repository.insertRunning(runId, provider, startedBy);
+            }
         } catch (DuplicateKeyException e) {
+            active.remove(runId);
             ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT,
                     "An evaluation run is already running. Wait for it to finish.");
             problem.setTitle("Eval run in progress");
             repository.findRunning().ifPresent(r -> problem.setProperty("running_eval_run_id", r.evalRunId()));
             throw new ErrorResponseException(HttpStatus.CONFLICT, problem, e);
+        } catch (RuntimeException e) {
+            active.remove(runId);
+            throw e;
         }
         Duration interval = "openrouter".equals(provider) ? EvalAiClient.intervalFor(maxCallsPerMinute) : Duration.ZERO;
         EvalAiClient counted = new EvalAiClient(client, interval);
         boolean mockAi = client instanceof MockAiClient;
         try {
-            background.submit(() -> runner.run(runId, counted, mockAi));
+            background.submit(() -> {
+                try {
+                    runner.run(runId, counted, mockAi);
+                } finally {
+                    active.remove(runId);
+                }
+            });
         } catch (RuntimeException e) {
+            active.remove(runId);
             repository.finish(runId, EvalRun.FAILED, null, null, null, "Could not start: " + e.getMessage());
             throw e;
         }
         return runId;
+    }
+
+    /**
+     * A run whose ending could not be saved (the database was down, for example) stays "running" with nobody
+     * working on it. Marks it failed. Returns false when the running run is a real one.
+     */
+    private boolean failAbandonedRun() {
+        Optional<EvalRun> running = repository.findRunning();
+        if (running.isEmpty()) {
+            return true; // it finished a moment ago
+        }
+        UUID id = running.get().evalRunId();
+        if (active.contains(id)) {
+            return false;
+        }
+        repository.finish(id, EvalRun.FAILED, null, null, null, "Abandoned: nothing is working on this run any more.");
+        return true;
     }
 
     public EvalRun get(UUID runId) {

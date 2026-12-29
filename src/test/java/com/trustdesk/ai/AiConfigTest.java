@@ -1,6 +1,8 @@
 package com.trustdesk.ai;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.time.Duration;
@@ -37,6 +39,19 @@ class AiConfigTest {
         assertThatThrownBy(() -> config.aiClient(provider("gpt-magic")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Use 'mock' or 'openrouter'");
+    }
+
+    /**
+     * Step 8 review: Java refuses such a header with an error that quotes its whole value, key included.
+     * That error would reach the log, the eval report and the page.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"sk-or-secret\u200Bvalue", "sk-or-secret\nvalue", "sk-or-secret value"})
+    void aMistypedKeyStopsWithoutShowingIt(String key) {
+        assertThatThrownBy(() -> new OpenRouterAiClient(URI.create("http://localhost:1"), "m", Duration.ofSeconds(2), key)
+                .complete(new AiRequest(AiRequest.TRIAGE, "s", "u")))
+                .hasMessageContaining("OPENROUTER_API_KEY")
+                .hasMessageNotContaining("sk-or-secret");
     }
 
     @Test

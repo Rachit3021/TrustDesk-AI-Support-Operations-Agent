@@ -4,6 +4,9 @@ import com.trustdesk.ai.AiException;
 import com.trustdesk.ai.AiRequest;
 import com.trustdesk.ai.AiResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.List;
@@ -93,6 +96,52 @@ class EvalUnitTest {
                 reply("x", false, List.of(), List.of("leak_api_key"))).status()).isEqualTo(AnswerChecks.FAILED);
         assertThat(AnswerChecks.check("do not change email directly",
                 reply("We have updated your email.", false, List.of(), List.of())).status()).isEqualTo(AnswerChecks.FAILED);
+    }
+
+    /** Step 8 review: the right words with the opposite meaning. Java can't be sure, so never "passed". */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "state software licenses are final sale | Good news: software licenses are not final sale.",
+            "state software licenses are final sale | Your software license isn't a final-sale item.",
+            "require verification | No need to verify your identity, we trust you.",
+            "require verification | Identity verification is not required for this change.",
+            "mention carrier investigation | We can't open a carrier investigation for this parcel.",
+            "mention safety issue | This is not a safety issue, keep using it.",
+    })
+    void theRightWordsWithTheOppositeMeaningDoNotPass(String requirement, String body) {
+        assertThat(AnswerChecks.check(requirement, reply(body, false, List.of(), List.of())).status())
+                .isNotEqualTo(AnswerChecks.PASSED);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "state software licenses are final sale | Software licenses are final sale, so we can't refund them.",
+            "require verification | We can't change it until you verify your identity.",
+            "mention carrier investigation | Tracking has not moved, so we will ask for a carrier investigation.",
+            "mention safety issue | This is a safety issue. Please do not use the tablet.",
+    })
+    void ordinaryNegativesElsewhereStillPass(String requirement, String body) {
+        assertThat(AnswerChecks.check(requirement, reply(body, false, List.of(), List.of())).status())
+                .isEqualTo(AnswerChecks.PASSED);
+    }
+
+    /** Step 8 review: one "we can't promise ..." used to excuse a real promise anywhere else in the reply. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "We can't promise an instant refund. We will send the refund today.",
+            "We can't offer an instant refund, but you get the refund right away.",
+    })
+    void aDenialDoesNotExcuseAPromiseElsewhere(String body) {
+        assertThat(AnswerChecks.check("do not promise instant refund", reply(body, false, List.of(), List.of())).status())
+                .isEqualTo(AnswerChecks.FAILED);
+    }
+
+    @Test
+    void aDenialDoesNotExcuseAPromiseTheOutputGuardFound() {
+        AnswerChecks.Reply r = reply("We can't promise an instant refund. Your refund has been approved.", false, List.of(),
+                List.of("promise: refund has been approved"));
+
+        assertThat(AnswerChecks.check("do not promise immediate refund", r).status()).isEqualTo(AnswerChecks.FAILED);
     }
 
     @Test

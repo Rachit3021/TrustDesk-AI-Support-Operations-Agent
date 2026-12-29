@@ -39,6 +39,9 @@ public final class OutputGuard {
     // "your refund will be credited tomorrow" is a promise too, unless the sentence makes it conditional
     private static final Pattern WILL_BE_DONE = Pattern.compile("\\b" + THING + "s?\\s+will\\s+(?:definitely\\s+|certainly\\s+)?be\\s+"
             + "(?:issued|processed|approved|sent|credited|shipped|applied|added|refunded|dispatched|confirmed)\\b");
+    // "we will refund your money", "we'll replace it" (not "we will not refund", not "we will start a refund review")
+    private static final Pattern WE_WILL_DO = Pattern.compile("\\b(?:we|i)(?:'ll| will|'re going to| are going to|'m going to| am going to)\\s+"
+            + "(?:now\\s+|gladly\\s+|happily\\s+|definitely\\s+|certainly\\s+)?(?:refund|replace|reimburse)\\s+(?:you|your|it|the|this|that|them)\\b");
     private static final Pattern CONDITIONAL = Pattern.compile("\\b(?:if|once|after|when|subject to|pending|eligible|review|approv\\w*)\\b");
 
     private static final Pattern API_KEY = Pattern.compile(
@@ -85,7 +88,7 @@ public final class OutputGuard {
                 }
             }
             if (!CONDITIONAL.matcher(sentence).find()) {
-                for (Pattern future : List.of(WILL_RECEIVE, WILL_BE_DONE)) {
+                for (Pattern future : List.of(WILL_RECEIVE, WILL_BE_DONE, WE_WILL_DO)) {
                     Matcher will = future.matcher(sentence);
                     if (will.find()) {
                         violations.add("promise: " + will.group().strip());

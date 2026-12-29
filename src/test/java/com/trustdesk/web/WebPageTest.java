@@ -184,6 +184,25 @@ class WebPageTest {
     }
 
     @Test
+    void aDoubleClickSendsOneRequest() {
+        String ticket = TestTickets.copy(jdbc, "tkt_9001");
+        signIn(agentToken);
+        openTicket(ticket);
+        clickAndWait("triage", "#triage-card");
+        clickAndWait("draft", "#draft-card");
+        type(".recommendation input", "Cracked earbud");
+        script("""
+                const real = window.fetch; window.posts = 0;
+                window.fetch = (path, options) => { if (options.method === 'POST') window.posts++; return real(path, options); };
+                const button = [...document.querySelectorAll('#ticket button')].find((b) => b.textContent === 'Request');
+                button.click(); button.click();""");
+        waitForText(".action", "approval required");
+
+        assertThat(script("return window.posts")).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM tool_actions WHERE ticket_id = ?", Integer.class, ticket)).isEqualTo(1);
+    }
+
+    @Test
     void buttonsAreOffWhileWaitingAndAServerErrorIsShown() {
         String ticket = TestTickets.copy(jdbc, "tkt_9001");
         signIn(agentToken);

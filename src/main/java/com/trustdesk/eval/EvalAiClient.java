@@ -13,7 +13,8 @@ import java.util.Set;
  * Wraps the real AI client for one eval run. It changes nothing in the request or reply. It:
  * - waits so that two calls start at least minInterval apart (OpenRouter: under 20 calls a minute),
  * - counts the calls, failed ones included, and adds up how long each call took (not the waiting),
- * - remembers which model names answered.
+ * - remembers which model names answered,
+ * - remembers if the thread was interrupted (the app is stopping), so the runner stops instead of scoring the rest.
  * Used by one run on one thread at a time.
  */
 final class EvalAiClient implements AiClient {
@@ -22,6 +23,7 @@ final class EvalAiClient implements AiClient {
     private final long minIntervalNanos;
     private long lastStart;
     private int calls;
+    private boolean interrupted;
     private long totalLatencyMs;
     private final Set<String> models = new LinkedHashSet<>();
 
@@ -49,6 +51,7 @@ final class EvalAiClient implements AiClient {
             if (e.model() != null) {
                 models.add(e.model());
             }
+            noteInterrupt();
             throw e;
         } finally {
             totalLatencyMs += (System.nanoTime() - start) / 1_000_000;
@@ -64,10 +67,23 @@ final class EvalAiClient implements AiClient {
             try {
                 Thread.sleep(Duration.ofNanos(waitNanos));
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                interrupted = true;
                 throw new AiException(AiException.Kind.PROVIDER_ERROR, "The eval run was interrupted while waiting.");
             }
         }
+    }
+
+    /** Clears the thread's flag, or the database would refuse to save the trace and the run's ending. */
+    private void noteInterrupt() {
+        if (Thread.interrupted()) {
+            interrupted = true;
+        }
+    }
+
+    /** True once the app has asked this run to stop. */
+    boolean interrupted() {
+        noteInterrupt();
+        return interrupted;
     }
 
     int calls() {

@@ -65,7 +65,8 @@ public class KnowledgeBaseLoader implements ApplicationRunner {
                         source_path = EXCLUDED.source_path,
                         version     = EXCLUDED.version,
                         audience    = EXCLUDED.audience,
-                        trusted     = EXCLUDED.trusted
+                        trusted     = EXCLUDED.trusted,
+                        ingested_at = now()
                     """,
                     required(DOC_ID, content, file, "Doc ID"),
                     required(TITLE, content, file, "# title"),

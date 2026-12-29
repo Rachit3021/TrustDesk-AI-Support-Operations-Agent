@@ -1,6 +1,7 @@
 package com.trustdesk.knowledge;
 
 import com.trustdesk.TrustDeskTest;
+import com.trustdesk.seed.KnowledgeBaseLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -36,6 +37,9 @@ class KnowledgeSearchTest {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    KnowledgeBaseLoader loader;
 
     /** A ticket's subject + body as the search text, and the doc IDs it must find. */
     record SearchCase(String ticketId, String text, List<String> mustCiteDocIds) {
@@ -124,5 +128,15 @@ class KnowledgeSearchTest {
 
     private static List<String> docIds(List<DocumentSearchResult> results) {
         return results.stream().map(DocumentSearchResult::docId).toList();
+    }
+
+    @Test
+    void loadingTheDocumentsAgainUpdatesTheIngestionTime() {
+        jdbc.update("UPDATE knowledge_documents SET ingested_at = '2020-01-01T00:00:00Z'");
+
+        loader.run(null);
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM knowledge_documents WHERE ingested_at < now() - interval '1 hour'",
+                Integer.class)).isZero();
     }
 }
