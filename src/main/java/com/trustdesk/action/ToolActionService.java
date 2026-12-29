@@ -30,6 +30,7 @@ import java.util.regex.Pattern;
  * request  -> approval_required   (rules checked, payload built from the order, idempotency key stored)
  * approve  -> approved            (managers only, not the person who asked)
  * reject   -> rejected
+ * cancel   -> cancelled           (managers only, approved actions that can no longer run; frees the order)
  * execute  -> executed            (only when approved; the rules are checked again; the result is simulated)
  *
  * Safety comes from the database, not from timing: the idempotency key is UNIQUE, an order can have only
@@ -103,7 +104,7 @@ public class ToolActionService {
         payload.put("idempotency_key", key);
         ToolAction action = new ToolAction(UUID.randomUUID(), ticketId, ticket.orderId(), toolName,
                 ToolAction.APPROVAL_REQUIRED, reason, payload, key, fingerprint, user.name(),
-                null, null, null, null, null);
+                null, null, null, null, null, null);
         if (actions.insertIfAbsent(action)) {
             return new Outcome(actions.findById(action.actionId()).orElseThrow(), true);
         }
@@ -116,7 +117,7 @@ public class ToolActionService {
         }
         ToolAction live = actions.findLiveForOrder(ticket.orderId()).orElse(null);
         throw new ToolActionException(HttpStatus.CONFLICT, "Order already has an action",
-                "Order " + ticket.orderId() + " already has a live action. Reject it before asking for another.",
+                "Order " + ticket.orderId() + " already has a live action. Reject or cancel it before asking for another.",
                 live == null ? Map.of("order_id", ticket.orderId())
                         : Map.of("order_id", ticket.orderId(), "live_action_id", live.actionId(),
                         "live_action_status", live.status()));
@@ -164,6 +165,30 @@ public class ToolActionService {
         return actions.findById(actionId).orElseThrow();
     }
 
+    // ------------------------------------------------------------------ cancel
+
+    /**
+     * Stops an approved action that can no longer run (the rules or the order changed after approval).
+     * Without this, the approved action would block its order forever. Saves who, when and why.
+     */
+    public ToolAction cancel(UUID actionId, String rawReason, AuthUser user) {
+        if (!user.isManager()) {
+            throw new ToolActionException(HttpStatus.FORBIDDEN, "Manager only", "Only a manager can cancel actions.");
+        }
+        String reason = reason(rawReason);
+        transaction.executeWithoutResult(tx -> {
+            ToolAction action = actions.findByIdForUpdate(actionId).orElseThrow(() -> notFound(actionId));
+            if (!ToolAction.APPROVED.equals(action.status())) {
+                throw new ToolActionException(HttpStatus.CONFLICT, "Not cancellable",
+                        "Only an approved action can be cancelled; this one is " + action.status() + "."
+                                + (ToolAction.APPROVAL_REQUIRED.equals(action.status()) ? " Reject it instead." : ""),
+                        Map.of("action_status", action.status()));
+            }
+            actions.markCancelled(actionId, user.name(), reason);
+        });
+        return actions.findById(actionId).orElseThrow();
+    }
+
     // ------------------------------------------------------------------ execute
 
     /** created is false when the action had already run: the first result is returned again. */
@@ -177,6 +202,8 @@ public class ToolActionService {
                 }
                 case ToolAction.REJECTED -> throw new ToolActionException(HttpStatus.CONFLICT, "Action rejected",
                         "The action was rejected and can't be executed.", Map.of("action_status", action.status()));
+                case ToolAction.CANCELLED -> throw new ToolActionException(HttpStatus.CONFLICT, "Action cancelled",
+                        "The action was cancelled and can't be executed.", Map.of("action_status", action.status()));
                 case ToolAction.APPROVAL_REQUIRED -> throw new ToolActionException(HttpStatus.CONFLICT,
                         "Approval required", "The action must be approved by a manager before it can run.",
                         Map.of("action_status", action.status()));
@@ -192,11 +219,13 @@ public class ToolActionService {
             ToolDecision decision = policy.check(action.toolName(), policy.contextFor(ticket, triage.category()),
                     action.reason());
             if (!decision.allowed()) {
-                throw blocked(decision);
+                throw new ToolActionException(HttpStatus.UNPROCESSABLE_CONTENT, "Action not allowed",
+                        "The rules no longer allow " + decision.toolName() + " for this ticket. Cancel this action.",
+                        Map.of("tool_name", decision.toolName(), "blocked_reason", decision.reason()));
             }
             if (!sameOrderFields(decision.payload(), action.payload())) {
                 throw new ToolActionException(HttpStatus.UNPROCESSABLE_CONTENT, "Order changed",
-                        "The order record changed after approval. Reject this action and request a new one.");
+                        "The order record changed after approval. Cancel this action and request a new one.");
             }
 
             ObjectNode result = executor.run(action);

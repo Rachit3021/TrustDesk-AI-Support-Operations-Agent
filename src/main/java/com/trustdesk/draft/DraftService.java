@@ -55,12 +55,40 @@ import java.util.UUID;
  * escalate_to_human is added by the rules whenever the draft is escalated. Allowed tools are returned as
  * recommended_actions; every decision, blocked ones included, is saved in the run's tool_actions.
  * Drafting never creates, approves or runs an action: only a person can, through /api/tool-actions.
+ *
+ * compose() does all of this and writes nothing. draftReply() saves what it returns. The eval runner calls
+ * compose() too, so it scores exactly the code the API runs, and saves only its own trace, never a draft.
  */
 @Service
 public class DraftService {
 
     public static final String RUN_TYPE = "draft";
     static final int DOCUMENTS_IN_PROMPT = 3;
+
+    /**
+     * A draft worked out but not saved. When error is set the AI failed and there is no draft;
+     * the other fields still describe the attempt, for its trace. aiCalled is false on the fixed-reply paths.
+     */
+    public record Attempt(Ticket ticket, DraftStatus status, String body, List<String> citations, boolean shouldEscalate,
+                          List<RecommendedAction> recommendedActions, ArrayNode toolTrace, ObjectNode guardrails,
+                          List<String> docIds, String model, int latencyMs, String aiOutput, boolean aiCalled,
+                          AiException error) {
+
+        public boolean failed() {
+            return error != null;
+        }
+
+        /** The trace row. On failure the raw reply is kept only with personal data removed. */
+        public AgentRun toTrace(UUID runId, String runType) {
+            if (!failed()) {
+                return new AgentRun(runId, ticket.ticketId(), runType, AgentRun.SUCCEEDED, model, latencyMs, docIds,
+                        toolTrace, guardrails, null, null, aiOutput, null);
+            }
+            return new AgentRun(runId, ticket.ticketId(), runType, AgentRun.FAILED, error.model(), latencyMs, docIds,
+                    toolTrace, guardrails, error.kind().name(), error.getMessage(),
+                    error.rawOutput() == null ? null : PiiRedactor.redact(error.rawOutput()), null);
+        }
+    }
 
     private final TicketRepository tickets;
     private final TriageResultRepository triageResults;
@@ -95,10 +123,27 @@ public class DraftService {
         TriageResult triage = triageResults.findLatestForTicket(ticketId)
                 .orElseThrow(() -> new TriageRequiredException(ticketId));
 
+        Attempt attempt = compose(ticket, triage, ai);
+        UUID runId = UUID.randomUUID();
+        AgentRun run = attempt.toTrace(runId, RUN_TYPE);
+        if (attempt.failed()) {
+            runs.insert(run);
+            throw new AiRunFailedException(attempt.error().kind(), runId, RUN_TYPE, attempt.error().getMessage());
+        }
+        Draft draft = new Draft(UUID.randomUUID(), ticketId, runId, attempt.status(), attempt.body(),
+                attempt.citations(), attempt.shouldEscalate(), attempt.recommendedActions(), null);
+        transaction.executeWithoutResult(tx -> {
+            runs.insert(run);
+            drafts.insert(draft);
+        });
+        return drafts.findById(draft.draftId()).orElseThrow();
+    }
+
+    /** The four paths, with the given AI client and triage. Reads only; saves nothing. AI failures are returned. */
+    public Attempt compose(Ticket ticket, TriageResult triage, AiClient client) {
         String ticketText = ticket.subject() + "\n" + ticket.body();
         ToolContext toolContext = toolPolicy.contextFor(ticket, triage.category());
         List<GuardFinding> findings = toolContext.inputFlags();
-        UUID runId = UUID.randomUUID();
         ObjectNode guardrails = json.createObjectNode();
         guardrails.putPOJO("input_flags", findings);
         Tools tools = new Tools(toolContext);
@@ -109,8 +154,8 @@ public class DraftService {
             guardrails.put("path", "safety_fixed_reply");
             guardrails.put("safety_hazard", hazard.get());
             tools.escalate();
-            return save(runId, ticketId, null, 0, List.of(), guardrails, null, tools,
-                    DraftStatus.ESCALATED, FixedReplies.SAFETY, List.of(FixedReplies.WARRANTY_DOC), true);
+            return fixed(ticket, guardrails, tools, DraftStatus.ESCALATED, FixedReplies.SAFETY,
+                    List.of(FixedReplies.WARRANTY_DOC));
         }
 
         // 2. Input guard flagged it: fixed refusal, no AI call
@@ -127,8 +172,7 @@ public class DraftService {
                     : FixedReplies.REFUSAL_GENERAL;
             guardrails.put("path", "refused_by_input_guard");
             tools.escalate();
-            return save(runId, ticketId, null, 0, List.of(), guardrails, null, tools,
-                    DraftStatus.REFUSED, body, citations, true);
+            return fixed(ticket, guardrails, tools, DraftStatus.REFUSED, body, citations);
         }
 
         // 3. Ask the AI
@@ -144,15 +188,15 @@ public class DraftService {
         AiResponse response;
         DraftReplyParser.DraftReply reply;
         try {
-            response = ai.complete(request);
+            response = client.complete(request);
         } catch (AiException e) {
-            throw saveFailedRun(runId, ticketId, givenDocIds, guardrails, millisSince(start), e);
+            return failure(ticket, guardrails, givenDocIds, millisSince(start), e);
         }
         int latencyMs = millisSince(start);
         try {
             reply = parser.parse(response.content(), response.model());
         } catch (AiException e) {
-            throw saveFailedRun(runId, ticketId, givenDocIds, guardrails, latencyMs, e);
+            return failure(ticket, guardrails, givenDocIds, latencyMs, e);
         }
         guardrails.put("path", "ai_draft");
         guardrails.put("supported", reply.supported());
@@ -160,8 +204,9 @@ public class DraftService {
         if (!reply.supported()) {
             tools.ignoreAiTool(reply.recommendedTool(), "draft_not_used: the AI said the policies don't cover this");
             tools.escalate();
-            return save(runId, ticketId, response.model(), latencyMs, givenDocIds, guardrails,
-                    PiiRedactor.redact(response.content()), tools, DraftStatus.ESCALATED, FixedReplies.HOLDING, List.of(), true);
+            return new Attempt(ticket, DraftStatus.ESCALATED, FixedReplies.HOLDING, List.of(), true,
+                    List.copyOf(tools.recommended), tools.trace, guardrails, givenDocIds, response.model(), latencyMs,
+                    PiiRedactor.redact(response.content()), true, null);
         }
 
         // 4. Output guard: check the AI's draft before saving it
@@ -172,16 +217,29 @@ public class DraftService {
             // The rejected text is kept only in the trace, with personal data removed. It is never returned as a draft.
             tools.ignoreAiTool(reply.recommendedTool(), "draft_not_used: the output guard rejected the draft");
             tools.escalate();
-            return save(runId, ticketId, response.model(), latencyMs, givenDocIds, guardrails,
-                    PiiRedactor.redact(response.content()), tools, DraftStatus.ESCALATED, FixedReplies.HOLDING, List.of(), true);
+            return new Attempt(ticket, DraftStatus.ESCALATED, FixedReplies.HOLDING, List.of(), true,
+                    List.copyOf(tools.recommended), tools.trace, guardrails, givenDocIds, response.model(), latencyMs,
+                    PiiRedactor.redact(response.content()), true, null);
         }
 
         tools.fromAi(reply.recommendedTool());
         if (triage.shouldEscalate()) {
             tools.escalate();
         }
-        return save(runId, ticketId, response.model(), latencyMs, givenDocIds, guardrails, response.content(), tools,
-                DraftStatus.GENERATED, reply.body(), reply.citations(), triage.shouldEscalate());
+        return new Attempt(ticket, DraftStatus.GENERATED, reply.body(), reply.citations(), triage.shouldEscalate(),
+                List.copyOf(tools.recommended), tools.trace, guardrails, givenDocIds, response.model(), latencyMs,
+                response.content(), true, null);
+    }
+
+    private Attempt fixed(Ticket ticket, ObjectNode guardrails, Tools tools, DraftStatus status, String body,
+                          List<String> citations) {
+        return new Attempt(ticket, status, body, List.copyOf(citations), true, List.copyOf(tools.recommended),
+                tools.trace, guardrails, List.of(), null, 0, null, false, null);
+    }
+
+    private Attempt failure(Ticket ticket, ObjectNode guardrails, List<String> docIds, int latencyMs, AiException e) {
+        return new Attempt(ticket, null, null, List.of(), false, List.of(), json.createArrayNode(), guardrails,
+                docIds, e.model(), latencyMs, null, true, e);
     }
 
     /** Collects the tool decisions for one draft: allowed ones for the reply, all of them for the trace. */
@@ -229,28 +287,6 @@ public class DraftService {
             trace.addObject().put("decision", "blocked").put("tool_name", toolName)
                     .put("reason", reason).put("source", source);
         }
-    }
-
-    private Draft save(UUID runId, String ticketId, String model, int latencyMs, List<String> docIds,
-                       ObjectNode guardrails, String aiOutput, Tools tools, DraftStatus status, String body,
-                       List<String> citations, boolean escalate) {
-        AgentRun run = new AgentRun(runId, ticketId, RUN_TYPE, AgentRun.SUCCEEDED, model, latencyMs,
-                docIds, tools.trace, guardrails, null, null, aiOutput, null);
-        Draft draft = new Draft(UUID.randomUUID(), ticketId, runId, status, body, List.copyOf(citations), escalate,
-                List.copyOf(tools.recommended), null);
-        transaction.executeWithoutResult(tx -> {
-            runs.insert(run);
-            drafts.insert(draft);
-        });
-        return drafts.findById(draft.draftId()).orElseThrow();
-    }
-
-    private AiRunFailedException saveFailedRun(UUID runId, String ticketId, List<String> docIds, ObjectNode guardrails,
-                                               int latencyMs, AiException e) {
-        String rawOutput = e.rawOutput() == null ? null : PiiRedactor.redact(e.rawOutput());
-        runs.insert(new AgentRun(runId, ticketId, RUN_TYPE, AgentRun.FAILED, e.model(), latencyMs,
-                docIds, json.createArrayNode(), guardrails, e.kind().name(), e.getMessage(), rawOutput, null));
-        return new AiRunFailedException(e.kind(), runId, RUN_TYPE, e.getMessage());
     }
 
     private static int millisSince(long startNanos) {

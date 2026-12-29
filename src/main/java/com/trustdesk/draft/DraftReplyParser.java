@@ -10,7 +10,7 @@ import java.util.List;
 /**
  * Reads the model's draft reply strictly:
  * {"body": text, "citations": [text...], "supported": true/false, "recommended_tool": text or null}.
- * recommended_tool must be present. Its value is only a suggestion: ToolPolicy decides if it is allowed.
+ * A missing recommended_tool means null (no tool). Its value is only a suggestion: ToolPolicy decides if it is allowed.
  * Anything else throws AiException(INVALID_RESPONSE). Whether the content is acceptable is the OutputGuard's job.
  */
 @Component
@@ -46,14 +46,12 @@ public class DraftReplyParser {
 
         boolean supported = StrictJson.requiredBoolean(root, "supported", reply, model);
 
+        // Missing means no tool; anything other than text or null is still a broken reply
         JsonNode tool = root.get("recommended_tool");
-        if (tool == null) {
-            throw StrictJson.invalid("The AI reply has no recommended_tool (use null for none).", reply, model);
-        }
-        if (!tool.isNull() && !tool.isString()) {
+        if (tool != null && !tool.isNull() && !tool.isString()) {
             throw StrictJson.invalid("recommended_tool must be a tool name or null.", reply, model);
         }
-        String recommendedTool = tool.isNull() || tool.asString().isBlank() ? null : tool.asString().strip();
+        String recommendedTool = tool == null || tool.isNull() || tool.asString().isBlank() ? null : tool.asString().strip();
         return new DraftReply(body, List.copyOf(citations), supported, recommendedTool);
     }
 }

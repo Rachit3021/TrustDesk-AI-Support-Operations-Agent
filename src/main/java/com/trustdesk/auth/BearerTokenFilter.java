@@ -13,16 +13,24 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.util.Optional;
+import java.util.Set;
 
 /**
- * Every /api/** request needs "Authorization: Bearer <token>". Without a valid token the request stops here
- * with 401 problem+json and never reaches a controller. Everything else (the home page) stays public.
+ * Deny by default: every request needs "Authorization: Bearer <token>", except GET or HEAD of the exact public
+ * files below. Without a valid token the request stops here with 401 problem+json and never reaches a controller.
+ *
+ * The public check compares the raw path, exactly. Tomcat decodes "%61" to "a", drops ";x" and merges "//" before
+ * choosing a controller, so a rule like "starts with /api/" can be fooled ("/%61pi/tickets", "/api;x/tickets").
+ * An exact list of a few files can't: any other spelling is simply not public.
  * The signed-in user is put on the request for the controllers.
  */
 @Component
 public class BearerTokenFilter extends OncePerRequestFilter {
 
     private static final String PREFIX = "bearer ";
+
+    /** The only paths anyone may read without a token: the web page and what it loads. */
+    static final Set<String> PUBLIC_PATHS = Set.of("/", "/index.html", "/favicon.ico");
 
     private final TokenAuthenticator authenticator;
     private final JsonMapper json;
@@ -34,8 +42,9 @@ public class BearerTokenFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI().substring(request.getContextPath().length());
-        return !(path.equals("/api") || path.startsWith("/api/"));
+        boolean read = "GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod());
+        String rawPath = request.getRequestURI().substring(request.getContextPath().length());
+        return read && PUBLIC_PATHS.contains(rawPath);
     }
 
     @Override
@@ -60,8 +69,7 @@ public class BearerTokenFilter extends OncePerRequestFilter {
                 .put("type", "about:blank")
                 .put("title", "Unauthorized")
                 .put("status", 401)
-                .put("detail", detail)
-                .put("instance", request.getRequestURI());
+                .put("detail", detail); // no "instance": we don't echo the caller's path back
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
         response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer realm=\"trustdesk\"");
         response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);

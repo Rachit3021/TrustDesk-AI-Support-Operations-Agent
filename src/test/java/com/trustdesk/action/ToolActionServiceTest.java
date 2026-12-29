@@ -271,6 +271,54 @@ class ToolActionServiceTest {
                 .noneMatch(v -> v.startsWith("promise"));
     }
 
+    // ---------------------------------------------------------------- cancel (Step 7 fix)
+
+    @Test
+    void anApprovedActionThatCanNoLongerRunCanBeCancelledAndThenFreesTheOrder() {
+        String ticket = damagedEarbuds();
+        ToolAction a = requestReplacement(ticket, key());
+        service.approve(a.actionId(), "ok", MANAGER);
+        // The order's item changes after approval (a replacement depends on the SKU, not on the total)
+        jdbc.update("UPDATE orders SET items = jsonb_set(items, '{0,sku}', '\"BG-AIRPODS-02\"') WHERE order_id = ?",
+                TestTickets.orderOf(ticket));
+
+        Throwable changed = catchThrowableOfType(ToolActionException.class, () -> service.execute(a.actionId(), AGENT));
+        assertThat(statusOf(changed)).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
+        assertThat(changed).hasMessageContaining("Cancel this action").hasMessageNotContaining("Reject");
+
+        Throwable byAgent = catchThrowableOfType(ToolActionException.class,
+                () -> service.cancel(a.actionId(), "order changed", AGENT));
+        assertThat(statusOf(byAgent)).isEqualTo(HttpStatus.FORBIDDEN);
+
+        ToolAction cancelled = service.cancel(a.actionId(), "Order total changed after approval", MANAGER);
+        assertThat(cancelled.status()).isEqualTo(ToolAction.CANCELLED);
+        assertThat(cancelled.cancellation().cancelledBy()).isEqualTo("test.manager");
+        assertThat(cancelled.cancellation().reason()).isEqualTo("Order total changed after approval");
+        assertThat(cancelled.cancellation().cancelledAt()).isNotNull();
+
+        Throwable runCancelled = catchThrowableOfType(ToolActionException.class, () -> service.execute(a.actionId(), AGENT));
+        assertThat(statusOf(runCancelled)).isEqualTo(HttpStatus.CONFLICT);
+
+        ToolActionService.Outcome fresh = service.request(new ToolActionService.CreateRequest(ticket,
+                CREATE_REPLACEMENT_ORDER, "Left earbud cracked on arrival", key()), AGENT);
+        assertThat(fresh.created()).as("a cancelled action no longer blocks the order").isTrue();
+    }
+
+    @Test
+    void onlyApprovedActionsCanBeCancelled() {
+        ToolAction waiting = requestReplacement(damagedEarbuds(), key());
+        ToolAction executed = requestReplacement(damagedEarbuds(), key());
+        service.approve(executed.actionId(), "ok", MANAGER);
+        service.execute(executed.actionId(), AGENT);
+
+        for (ToolAction a : List.of(waiting, executed)) {
+            Throwable e = catchThrowableOfType(ToolActionException.class, () -> service.cancel(a.actionId(), "no", MANAGER));
+            assertThat(statusOf(e)).as(a.status()).isEqualTo(HttpStatus.CONFLICT);
+        }
+        Throwable noReason = catchThrowableOfType(ToolActionException.class, () -> service.cancel(waiting.actionId(), " ", MANAGER));
+        assertThat(statusOf(noReason)).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /** Starts n copies of the task on n threads and releases them at the same moment. */

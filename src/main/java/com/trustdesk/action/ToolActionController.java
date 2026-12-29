@@ -52,6 +52,12 @@ public class ToolActionController {
         return service.reject(actionId, body == null ? null : body.reason(), user);
     }
 
+    @PostMapping("/api/tool-actions/{actionId}/cancel")
+    public ToolAction cancel(@PathVariable UUID actionId, @RequestBody(required = false) DecisionRequest body,
+                             @RequestAttribute(AuthUser.ATTRIBUTE) AuthUser user) {
+        return service.cancel(actionId, body == null ? null : body.reason(), user);
+    }
+
     @PostMapping("/api/tool-actions/{actionId}/execute")
     public ResponseEntity<ToolAction> execute(@PathVariable UUID actionId,
                                               @RequestAttribute(AuthUser.ATTRIBUTE) AuthUser user) {

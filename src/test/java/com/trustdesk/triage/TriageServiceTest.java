@@ -50,7 +50,7 @@ class TriageServiceTest {
 
     /** The real service, wired to a different AI client. */
     private TriageService withAi(AiClient ai) {
-        return new TriageService(tickets, knowledge, prompts, parser, ai, runs, results, transaction, json);
+        return new TriageService(tickets, knowledge, prompts, parser, ai, runs, results, transaction);
     }
 
     // ---------------------------------------------------------------- accuracy (scored, not hard-coded)

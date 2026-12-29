@@ -18,6 +18,7 @@ public class ToolActionRepository {
             SELECT a.action_id, a.ticket_id, a.order_id, a.tool_name, a.status, a.reason, a.payload::text AS payload,
                    a.idempotency_key, a.request_fingerprint, a.requested_by, a.requested_at,
                    a.result::text AS result, a.executed_by, a.executed_at,
+                   a.cancelled_by, a.cancelled_at, a.cancel_reason,
                    p.decision, p.reviewer, p.reason AS decision_reason, p.decided_at
             FROM tool_actions a LEFT JOIN approvals p ON p.action_id = a.action_id
             """;
@@ -90,7 +91,16 @@ public class ToolActionRepository {
                 json.writeValueAsString(result), executedBy, actionId) == 1;
     }
 
+    /** Approved -> cancelled, saving who and why. Returns false if it was no longer approved. */
+    public boolean markCancelled(UUID actionId, String cancelledBy, String reason) {
+        return jdbc.update("""
+                UPDATE tool_actions SET status = 'cancelled', cancelled_by = ?, cancelled_at = now(), cancel_reason = ?
+                WHERE action_id = ? AND status = 'approved'
+                """, cancelledBy, reason, actionId) == 1;
+    }
+
     private ToolAction map(ResultSet rs, int rowNum) throws SQLException {
+        String cancelledBy = rs.getString("cancelled_by");
         String decision = rs.getString("decision");
         String result = rs.getString("result");
         return new ToolAction(
@@ -109,6 +119,8 @@ public class ToolActionRepository {
                         rs.getString("decision_reason"), rs.getObject("decided_at", OffsetDateTime.class)),
                 result == null ? null : json.readTree(result),
                 rs.getString("executed_by"),
-                rs.getObject("executed_at", OffsetDateTime.class));
+                rs.getObject("executed_at", OffsetDateTime.class),
+                cancelledBy == null ? null : new ToolAction.Cancellation(cancelledBy, rs.getString("cancel_reason"),
+                        rs.getObject("cancelled_at", OffsetDateTime.class)));
     }
 }

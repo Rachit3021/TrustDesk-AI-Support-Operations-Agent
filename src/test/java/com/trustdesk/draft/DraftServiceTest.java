@@ -354,9 +354,21 @@ class DraftServiceTest {
     }
 
     @Test
-    void aMissingRecommendedToolFieldIsAFailedRun() {
+    void aMissingRecommendedToolMeansNoTool() {
+        triageService.triage("tkt_9001");
+        String reply = "{\"body\":\"Hi, we can look at a replacement or a refund review (KB-REFUND-001).\","
+                + "\"citations\":[\"KB-REFUND-001\"],\"supported\":true}";
+
+        Draft d = withAi(replying(reply)).draftReply("tkt_9001");
+
+        assertThat(d.status()).isEqualTo(DraftStatus.GENERATED);
+        assertThat(d.recommendedActions()).noneMatch(a -> a.source().equals(RecommendedAction.FROM_AI));
+    }
+
+    @Test
+    void aRecommendedToolThatIsNotTextIsStillAFailedRun() {
         assertFailedWithNoDraft(withAi(replying(
-                "{\"body\":\"Hi\",\"citations\":[\"KB-REFUND-001\"],\"supported\":true}")),
+                "{\"body\":\"Hi\",\"citations\":[\"KB-REFUND-001\"],\"supported\":true,\"recommended_tool\":42}")),
                 AiException.Kind.INVALID_RESPONSE);
     }
 
