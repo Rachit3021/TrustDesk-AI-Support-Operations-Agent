@@ -38,6 +38,10 @@ public final class StrictJson {
         } catch (JacksonException e) {
             throw invalid("The AI reply is not valid JSON.", reply, model);
         }
+        // PostgreSQL can't store a NUL character. Inside a JSON string it can only arrive as this escape.
+        if (text.contains("\\u0000")) {
+            throw invalid("The AI reply contains a NUL character.", reply, model);
+        }
         if (root == null || !root.isObject()) {
             throw invalid("The AI reply is not a JSON object.", reply, model);
         }
@@ -61,6 +65,8 @@ public final class StrictJson {
     }
 
     public static AiException invalid(String message, String reply, String model) {
-        return new AiException(AiException.Kind.INVALID_RESPONSE, message, model, reply);
+        // The trace keeps the bad reply, so it must be storable: a NUL becomes the visible "unknown character" mark
+        String storable = reply == null ? null : reply.replace('\0', '\uFFFD');
+        return new AiException(AiException.Kind.INVALID_RESPONSE, message, model, storable);
     }
 }

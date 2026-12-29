@@ -227,6 +227,20 @@ class TriageServiceTest {
         }
     }
 
+    /** Final review: PostgreSQL can't store a NUL character, so this was a 500 with no trace at all. */
+    @Test
+    void aNulCharacterInTheReplySavesFailedRunAndNoResult() throws Exception {
+        for (String nul : new String[]{"\0", "\\u0000"}) { // the raw character, and its JSON escape
+            try (FakeOpenRouter fake = new FakeOpenRouter()) {
+                fake.replyWithContent("{\"category\":\"refund\",\"priority\":\"medium\",\"sentiment\":\"neutral\","
+                        + "\"should_escalate\":false,\"reason\":\"Damaged" + nul + " item\"}");
+
+                AgentRun run = assertFailedWithNoResult(withAi(openRouter(fake)), AiException.Kind.INVALID_RESPONSE);
+                assertThat(run.aiOutput()).contains("Damaged");
+            }
+        }
+    }
+
     @Test
     void unknownCategorySavesFailedRunAndNoResult() throws Exception {
         try (FakeOpenRouter fake = new FakeOpenRouter()) {

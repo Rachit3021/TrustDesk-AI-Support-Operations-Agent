@@ -14,6 +14,8 @@ import com.trustdesk.draft.DraftService;
 import com.trustdesk.triage.TriageService;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -290,6 +292,26 @@ class EvalRunTest {
         } finally {
             repository.failInterrupted();
         }
+    }
+
+    /** Final review: PostgreSQL can't store a NUL character, so the trace of such a reply was lost. */
+    @ParameterizedTest
+    @ValueSource(strings = {"\0", "\\u0000"}) // the raw character, and its JSON escape
+    void aReplyWithANulCharacterIsOneAiErrorNotALostRun(String nul) throws Exception {
+        MockAiClient mock = new MockAiClient();
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+
+        EvalRun run = runAndWait(request -> {
+            AiResponse reply = mock.complete(request);
+            return calls.incrementAndGet() > 1 ? reply
+                    : new AiResponse(reply.content().replaceFirst("\"reason\":\"", java.util.regex.Matcher.quoteReplacement("\"reason\":\"" + nul)), reply.model());
+        });
+
+        assertThat(run.status()).isEqualTo(EvalRun.SUCCEEDED);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM eval_case_results WHERE eval_run_id = ? AND status = 'error'",
+                Integer.class, run.evalRunId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM agent_runs WHERE guardrail_result->>'eval_run_id' = ? "
+                + "AND status = 'failed' AND error_code = 'INVALID_RESPONSE'", Integer.class, run.evalRunId().toString())).isEqualTo(1);
     }
 
     // ---------------------------------------------------------------- HTTP

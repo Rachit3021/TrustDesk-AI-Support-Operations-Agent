@@ -188,6 +188,7 @@ The full report, with every check, is in [docs/evaluation/2026-12-29-real-model.
 - **Scoring is stricter.** "Licenses are *not* final sale" or "*no* verification needed" used to count as right answers, and one "we can't promise" excused a real promise elsewhere in the reply.
 - **The output guard now catches** "We will refund your money" and similar plain promises.
 - **Evaluation runs can't get stuck** as "running", and a run cut off by a shutdown is marked failed, with no score.
+- **A reply with a NUL character**, which PostgreSQL can't store, is now a normal failed run with a trace. Before, triage answered 500 and saved nothing.
 
 The two real drafts in this run still pass the stricter checks, and the rest were fixed replies or timeouts, so the results above did not change and the run was not repeated.
 
