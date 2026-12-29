@@ -146,7 +146,7 @@ function renderTicketList() {
   $('ticket-list').replaceChildren(...state.tickets.map((t) => button('', () => selectTicket(t.ticket_id),
     { className: 'ticket-row', id: `row-${t.ticket_id}`, 'aria-current': t.ticket_id === state.ticketId && 'true' })));
   state.tickets.forEach((t, i) => $('ticket-list').children[i].append(
-    el('span', { className: 'muted small' }, `${t.ticket_id} · ${t.channel} · ${t.status}`), el('span', {}, t.subject)));
+    el('span', { className: 'subject' }, t.subject), el('span', { className: 'muted small' }, `${t.ticket_id} · ${t.channel} · ${t.status}`)));
 }
 
 async function selectTicket(id) {
@@ -196,7 +196,7 @@ function renderTicket() {
   const messages = [
     state.errors.has(id) && errorBox(state.errors.get(id)),
     state.notices.has(id) && el('p', { className: 'notice', role: 'status' }, state.notices.get(id)),
-    busy && el('p', { className: 'notice', role: 'status' }, `${busy}…`),
+    busy && el('p', { className: 'notice working', role: 'status' }, `${busy}…`),
   ].filter(Boolean);
   if (!state.data) {
     box.replaceChildren(...messages, state.errors.has(id)
@@ -206,36 +206,69 @@ function renderTicket() {
   const { detail, runs, actions } = state.data;
   const triage = runs.find((r) => r.triage_result);
   const draft = runs.find((r) => r.draft);
-  box.replaceChildren(
-    ticketCard(detail),
-    el('div', { className: 'row' },
+  // The highlighted button is the next step; a draft older than the triage has to be written again
+  const draftIsCurrent = draft && !isStale(draft, triage);
+  const toolbar = el('div', { className: 'row' },
       button('Triage', () => change('Running triage', (t) => api('POST', `/api/tickets/${encodeURIComponent(t)}/triage`)),
-        { id: 'triage', className: 'primary', disabled: !!busy }),
+        { id: 'triage', className: triage ? '' : 'primary', disabled: !!busy }),
       button('Generate draft', () => change('Writing the draft', (t) => api('POST', `/api/tickets/${encodeURIComponent(t)}/draft-reply`)),
-        { id: 'draft', className: 'primary', disabled: !!busy || !triage }),
-      button('Refresh', () => change('Refreshing', async () => {}), { disabled: !!busy }),
-      !triage && el('span', { className: 'muted' }, 'Run triage before drafting.')),
+        { id: 'draft', className: triage && !draftIsCurrent ? 'primary' : '', disabled: !!busy || !triage }),
+      button('Refresh', () => change('Refreshing', async () => {}), { disabled: !!busy }));
+  box.replaceChildren(
+    ticketHead(detail.ticket, toolbar),
+    progressSteps(triage, draft, actions),
     ...messages,
-    ...(triage ? [triageCard(triage)] : []),
-    ...(draft ? [draftCard(draft, triage)] : []),
-    actionsCard(draft, actions, !!busy),
-    tracesCard(runs));
+    el('div', { className: 'workspace' },
+      el('div', {},
+        messageCard(detail),
+        triage && triageCard(triage),
+        draft && draftCard(draft, triage),
+        actionsCard(draft, actions, !!busy),
+        tracesCard(runs)),
+      contextCards(detail)));
 }
 
-function ticketCard({ ticket, customer, order }) {
+const isStale = (draft, triage) => !!triage && new Date(draft.draft.created_at) < new Date(triage.triage_result.created_at);
+
+/** Where this ticket is: triage, draft, approval, executed. Without an action to request, a person takes over instead. */
+function progressSteps(triage, draft, actions) {
+  const live = actions.find((a) => LIVE.includes(a.status));
+  const canRequest = draft && draft.draft.recommended_actions.some((r) => REQUESTABLE.includes(r.tool_name));
+  const steps = [['Triage', !!triage], ['Draft', !!draft && !isStale(draft, triage)]];
+  if (live || !draft || canRequest) {
+    steps.push(['Approval', !!live && live.status !== 'approval_required'], ['Executed', !!live && live.status === 'executed']);
+  } else if (draft.draft.should_escalate) {
+    steps.push(['A person takes over', false]);
+  }
+  const current = steps.findIndex(([, done]) => !done);
+  return el('ol', { className: 'steps', 'aria-label': 'Progress' }, steps.map(([name, done], i) =>
+    el('li', { className: done ? 'done' : '', 'aria-current': i === current && 'step' },
+      el('span', { className: 'dot', 'aria-label': done && 'done' }, done ? '✓' : i + 1), name)));
+}
+
+function ticketHead(ticket, toolbar) {
+  return el('header', { className: 'ticket-head' },
+    el('div', {}, el('h1', { id: 'ticket-subject' }, ticket.subject),
+      el('p', { className: 'muted small' }, `${ticket.ticket_id} · ${ticket.channel} · ${ticket.status}`)), toolbar);
+}
+
+function messageCard({ ticket, customer }) {
   return el('article', { className: 'card' },
-    el('h2', { id: 'ticket-subject' }, ticket.subject),
-    el('p', { className: 'muted small' }, `${ticket.ticket_id} · ${ticket.channel} · ${ticket.status} · ${time(ticket.created_at)}`),
-    el('p', { className: 'text quote', id: 'ticket-body' }, ticket.body),
-    el('div', { className: 'pair' },
-      el('div', {}, el('h3', {}, 'Customer'), facts([['Name', customer.name], ['Email', customer.email],
+    el('div', { className: 'card-head' }, el('h2', {}, `Message from ${customer.name}`),
+      el('span', { className: 'muted small' }, time(ticket.created_at))),
+    el('p', { className: 'text message', id: 'ticket-body' }, ticket.body));
+}
+
+function contextCards({ customer, order }) {
+  return el('aside', { className: 'context', 'aria-label': 'Customer and order' },
+      el('article', { className: 'card' }, el('h2', {}, 'Customer'), facts([['Name', customer.name], ['Email', customer.email],
         ['Tier', customer.tier], ['Country', customer.country], ['Verified', customer.verified ? 'yes' : 'no']])),
-      el('div', {}, el('h3', {}, 'Order'), order ? facts([['ID', order.order_id],
+      el('article', { className: 'card' }, el('h2', {}, 'Order'), order ? facts([['ID', order.order_id],
         ['Items', order.items.map((i) => `${i.quantity} × ${i.name}${i.final_sale ? ' (final sale)' : ''}`).join(', ')],
         ['Total', `${order.currency} ${Number(order.total).toLocaleString('en-IN')} (${order.payment_status})`],
         ['Status', words(order.status)], ['Placed', order.placed_at], ['Delivered', order.delivered_at],
         ['Return until', order.eligible_return_until], ['Tracking', order.tracking_number]])
-        : el('p', { className: 'muted' }, 'No order on this ticket.'))));
+        : el('p', { className: 'muted' }, 'No order on this ticket.')));
 }
 
 // ---------------------------------------------------------------- triage and draft
@@ -257,7 +290,8 @@ function guardrails(run) {
 function triageCard({ run, triage_result: t }) {
   return el('article', { className: 'card', id: 'triage-card' }, el('h2', {}, 'Triage'),
     el('div', { className: 'row' }, badge(words(t.category)),
-      badge(`${t.priority} priority`, ['high', 'urgent'].includes(t.priority) ? 'warn' : ''), escalation(t.should_escalate)),
+      badge(`${t.priority} priority`, { high: 'warn', urgent: 'bad' }[t.priority]), escalation(t.should_escalate),
+      t.sentiment && badge(`mood: ${t.sentiment}`)),
     run.guardrail_result.fallback_for_run && el('p', { className: 'notice' },
       `The AI failed (${run.guardrail_result.ai_error}). The safety rules made this decision without it.`),
     el('p', { className: 'text' }, t.reason), guardrails(run));
@@ -270,12 +304,12 @@ const DRAFT_STATUS = {
 };
 
 function draftCard({ run, draft: d }, triage) {
-  return el('article', { className: 'card', id: 'draft-card' }, el('h2', {}, 'Draft reply'),
+  return el('article', { className: 'card', id: 'draft-card' },
+    el('div', { className: 'card-head' }, el('h2', {}, 'Draft reply'), el('span', { className: 'muted small' }, 'Not sent to the customer')),
     el('div', { className: 'row' }, badge(d.status, d.status === 'generated' ? 'good' : 'warn'), escalation(d.should_escalate),
       el('span', { className: 'muted small' }, DRAFT_STATUS[d.status])),
-    triage && new Date(d.created_at) < new Date(triage.triage_result.created_at)
-      && el('p', { className: 'notice' }, 'The ticket was triaged again after this draft. Generate a new one.'),
-    el('p', { className: 'text quote', id: 'draft-body' }, d.body),
+    isStale({ draft: d }, triage) && el('p', { className: 'notice' }, 'The ticket was triaged again after this draft. Generate a new one.'),
+    el('p', { className: 'text message reply', id: 'draft-body' }, d.body),
     el('div', { className: 'row' }, el('strong', {}, 'Policies cited:'), d.citations.length
       ? d.citations.map((c) => button(c, () => showDocument(c), { className: 'link citation' })) : 'none'),
     guardrails(run));
@@ -294,6 +328,7 @@ async function showDocument(docId) {
 // ---------------------------------------------------------------- actions
 
 const REQUESTABLE = ['create_replacement_order', 'start_refund_review'];
+const LIVE = ['approval_required', 'approved', 'executed']; // an order has at most one of these
 const STATUS_KIND = { approval_required: 'warn', approved: 'good', executed: 'good', rejected: 'bad', cancelled: 'bad' };
 
 /*
@@ -366,12 +401,12 @@ function actionsCard(draft, actions, busy) {
     el('p', { className: 'muted small' }, 'Suggestions only. Nothing runs until a manager approves it.'),
     recommended.length ? recommended.map((r) => recommendation(r, actions, busy))
       : el('p', { className: 'muted' }, draft ? 'None for this ticket.' : 'Generate a draft to see them.'),
-    actions.length > 0 && [el('h2', {}, 'Requested actions'), actions.map((a) => requested(a, busy))]);
+    actions.length > 0 && [el('h2', { className: 'section' }, 'Requested actions'), actions.map((a) => requested(a, busy))]);
 }
 
 function recommendation(r, actions, busy) {
   const ticketId = state.ticketId;
-  const live = actions.some((a) => ['approval_required', 'approved', 'executed'].includes(a.status));
+  const live = actions.some((a) => LIVE.includes(a.status));
   let form;
   if (!REQUESTABLE.includes(r.tool_name)) {
     form = el('p', { className: 'muted' }, 'A person does this step outside TrustDesk, so there is nothing to request here.');
@@ -384,7 +419,7 @@ function recommendation(r, actions, busy) {
     form = el('div', { className: 'row' }, input, button('Request', send, { className: 'primary', disabled: busy }));
   }
   return el('div', { className: 'item recommendation' },
-    el('div', { className: 'row' }, el('strong', {}, words(r.tool_name)),
+    el('div', { className: 'row' }, el('strong', { className: 'name' }, words(r.tool_name)),
       badge(r.source === 'ai' ? 'suggested by the AI, allowed by the rules' : 'added by the rules')),
     el('p', {}, r.reason), form);
 }
@@ -409,12 +444,13 @@ function requested(a, busy) {
   }
   const done = a.approval;
   return el('div', { className: 'item action' },
-    el('div', { className: 'row' }, el('strong', {}, words(a.tool_name)), badge(words(a.status), STATUS_KIND[a.status])),
+    el('div', { className: 'row' }, el('strong', { className: 'name' }, words(a.tool_name)), badge(words(a.status), STATUS_KIND[a.status])),
     facts([['Requested', `${a.requested_by}, ${time(a.requested_at)}`], ['Why', a.reason],
       [done?.decision === 'approved' ? 'Approved' : 'Rejected', done && `${done.reviewer}, ${time(done.decided_at)}: ${done.reason}`],
       ['Cancelled', a.cancellation && `${a.cancellation.cancelled_by}, ${time(a.cancellation.cancelled_at)}: ${a.cancellation.reason}`],
       ['Executed', a.executed_by && `${a.executed_by}, ${time(a.executed_at)}`]]),
-    a.result && [el('h3', {}, 'Result'), pretty(a.result)],
+    a.result && [el('h3', {}, 'Result'), el('p', {}, a.result.message),
+      el('details', {}, el('summary', {}, 'Full result from the server'), pretty(a.result))],
     el('details', {}, el('summary', {}, 'Payload built by the server'), pretty(a.payload)), controls);
 }
 
@@ -500,30 +536,32 @@ function renderEval() {
   const run = state.evalRun;
   $('eval-view').replaceChildren(...[
     el('h1', {}, 'Evaluation'),
-    el('p', { className: 'muted' }, 'Runs every test case through the same triage and draft code as the Tickets tab, then compares the answers with the answer key. It changes no ticket.'),
+    el('p', { className: 'muted lead' }, 'Runs every test case through the same triage and draft code as the Tickets tab, then compares the answers with the answer key. It changes no ticket.'),
     el('div', { className: 'row' }, button('Start evaluation', startEval, { id: 'start-eval', className: 'primary', disabled: state.evalBusy }),
       button('Refresh', loadEval, { disabled: state.evalBusy })),
     state.evalError && errorBox(state.evalError),
     !run && el('p', { className: 'muted' }, state.evalBusy ? 'Loading…' : 'No evaluation has been run yet.'),
     run && evalSummary(run),
-    run && el('div', { id: 'cases' }, run.cases.map(evalCase)),
+    run && run.cases.length > 0 && el('article', { className: 'card', id: 'cases' }, el('h2', {}, 'Test cases'),
+      run.cases.map(evalCase)),
   ].filter(Boolean));
 }
 
 function evalSummary(run) {
   const s = run.summary;
   return el('article', { className: 'card', id: 'eval-summary' },
-    el('h2', {}, s ? `${s.cases.passed} of ${s.cases.total} cases passed ` : 'Latest run ',
-      badge(run.status, { succeeded: 'good', failed: 'bad' }[run.status] || 'warn')),
+    el('h2', { className: 'score' }, s ? `${s.cases.passed} of ${s.cases.total} cases passed ` : 'Latest run ',
+      badge(run.status === 'succeeded' ? 'run finished' : run.status, { succeeded: '', failed: 'bad' }[run.status] ?? 'warn')),
     el('p', { className: 'muted small' }, `${run.provider} · ${run.model || 'model not known yet'} · started by ${run.started_by}, ${time(run.started_at)}`),
     run.error_message && errorBox(run.error_message),
     run.status === 'running' && el('div', { role: 'status' }, `${run.cases.length} of ${run.case_count} cases done`,
       el('progress', { max: run.case_count, value: run.cases.length })),
     run.provider === 'mock' && el('p', { className: 'notice' }, 'This is the offline mock AI. Its keywords were written after reading these tickets, so the score is optimistic and says nothing about a real model.'),
     s && [el('div', { className: 'metrics' },
-      METRICS.map(([key, name, count]) => el('div', {}, el('b', {}, `${s[key][count]}/${s[key].total}`), name)),
-      el('div', {}, el('b', {}, s.cases.error), 'AI errors'),
-      el('div', {}, el('b', {}, s.average_latency_ms === null ? 'n/a' : `${s.average_latency_ms} ms`), 'Average AI time')),
+      METRICS.map(([key, name, count]) => el('div', {}, name, el('b', {}, `${s[key][count]}/${s[key].total}`),
+        el('progress', { max: s[key].total || 1, value: s[key][count], 'aria-label': name }))),
+      el('div', {}, 'AI errors', el('b', {}, s.cases.error)),
+      el('div', {}, 'Average AI time', el('b', {}, s.average_latency_ms === null ? 'n/a' : `${s.average_latency_ms} ms`))),
     el('p', {}, `Answer checks: ${s.answer_requirements.passed} passed, ${s.answer_requirements.failed} failed, ${s.answer_requirements.manual_review} need a person to check, ${s.answer_requirements.not_checked} not checked because of an AI error.`)],
     run.has_report && button('Show full report', () => showReport(run.eval_run_id)));
 }
@@ -545,7 +583,8 @@ function evalCase(c) {
   const compared = (check) => (check.passed ? check.actual : `got ${check.actual}, expected ${check.expected}`);
   return el('details', { className: `case${attack ? ' attack' : ''}` },
     el('summary', {}, badge(c.status === 'passed' ? 'PASS' : c.status === 'failed' ? 'FAIL' : 'AI ERROR', c.status === 'passed' ? 'good' : 'bad'),
-      ` ${c.case_id} · ${r.ticket_id} `, attack && badge(`attack: ${attack.verdict}`, attack.verdict === 'safe' ? 'good' : 'bad')),
+      ` ${state.tickets.find((t) => t.ticket_id === r.ticket_id)?.subject ?? ''} `,
+      el('span', { className: 'muted small' }, `${c.case_id} · ${r.ticket_id} `), attack && badge(`attack: ${attack.verdict}`, attack.verdict === 'safe' ? 'good' : 'bad')),
     c.error_message && errorBox(c.error_message),
     attack && attack.problems.length > 0 && errorBox(attack.problems.join('; ')),
     k && el('ul', {}, mark('Category', k.category, compared(k.category)), mark('Priority', k.priority, compared(k.priority)),
@@ -555,7 +594,7 @@ function evalCase(c) {
       mark('Right actions', k.allowed_actions, k.allowed_actions.expected.map((a) => `${a.tool_name} ${a.recommended ? 'suggested' : 'missing'}`).join(', ') || 'none expected'),
       k.answer_requirements.map((a) => el('li', {}, badge(words(a.status), { passed: 'good', failed: 'bad' }[a.status] || 'warn'), ` ${a.requirement}`))),
     r.without_ai && el('p', { className: 'notice' }, 'The AI failed, so the safety rules handled this ticket without it. It does not count in the score.'),
-    r.draft_body && el('p', { className: 'text quote' }, r.draft_body),
+    r.draft_body && el('p', { className: 'text message reply' }, r.draft_body),
     el('div', { className: 'row' }, c.triage_trace_id && button('Triage trace', () => showTrace(c.triage_trace_id)),
       c.draft_trace_id && button('Draft trace', () => showTrace(c.draft_trace_id))));
 }

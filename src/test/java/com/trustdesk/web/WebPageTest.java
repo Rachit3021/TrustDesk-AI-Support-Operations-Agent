@@ -153,6 +153,7 @@ class WebPageTest {
         type(".recommendation input", "Cracked earbud");
         press("Request");
         waitForText(".action", "approval required");
+        assertThat(text(".steps [aria-current]")).as("the progress bar waits for the manager").contains("Approval");
         assertThat(actionButton("Approve").isEnabled()).as("an agent can't approve").isFalse();
 
         find("#logout").click();
@@ -165,7 +166,8 @@ class WebPageTest {
         waitForText(".action", "Photo checked");
         press("Execute (simulated)");
         waitForText(".action", "Result");
-        assertThat(text(".action")).contains("executed", "demo.manager");
+        assertThat(text(".action")).contains("executed", "demo.manager", "Nothing was shipped");
+        assertThat(chrome.findElements(By.cssSelector(".steps li.done"))).as("triage, draft, approval, executed").hasSize(4);
     }
 
     /** The answer to the first request gets lost after the server has saved the action. */
@@ -230,7 +232,8 @@ class WebPageTest {
         waitForText("#triage-card .notice", "The AI failed (TIMEOUT)");
         assertThat(find("#triage-card").getText()).contains("escalate to a human");
         clickAndWait("draft", "#draft-card");
-        assertThat(find("#draft-card").getText()).contains("refused");
+        assertThat(text("#draft-card")).contains("refused");
+        assertThat(text(".steps [aria-current]")).contains("A person takes over");
     }
 
     @Test
