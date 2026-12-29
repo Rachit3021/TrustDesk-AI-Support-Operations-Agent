@@ -1,5 +1,6 @@
 package com.trustdesk.draft;
 
+import com.trustdesk.action.RecommendedAction;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import tools.jackson.core.type.TypeReference;
@@ -16,7 +17,8 @@ import java.util.UUID;
 public class DraftRepository {
 
     private static final String COLUMNS =
-            "draft_id, ticket_id, run_id, status, body, citations::text AS citations, should_escalate, created_at";
+            "draft_id, ticket_id, run_id, status, body, citations::text AS citations, should_escalate, "
+                    + "recommended_actions::text AS recommended_actions, created_at";
 
     private final JdbcTemplate jdbc;
     private final JsonMapper json;
@@ -28,11 +30,13 @@ public class DraftRepository {
 
     public void insert(Draft draft) {
         jdbc.update("""
-                        INSERT INTO drafts (draft_id, ticket_id, run_id, status, body, citations, should_escalate)
-                        VALUES (?, ?, ?, ?, ?, ?::jsonb, ?)
+                        INSERT INTO drafts (draft_id, ticket_id, run_id, status, body, citations, should_escalate,
+                                            recommended_actions)
+                        VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?::jsonb)
                         """,
                 draft.draftId(), draft.ticketId(), draft.runId(), draft.status().wire(), draft.body(),
-                json.writeValueAsString(draft.citations()), draft.shouldEscalate());
+                json.writeValueAsString(draft.citations()), draft.shouldEscalate(),
+                json.writeValueAsString(draft.recommendedActions()));
     }
 
     public Optional<Draft> findById(UUID draftId) {
@@ -58,6 +62,7 @@ public class DraftRepository {
                 rs.getString("body"),
                 json.readValue(rs.getString("citations"), new TypeReference<List<String>>() {}),
                 rs.getBoolean("should_escalate"),
+                json.readValue(rs.getString("recommended_actions"), new TypeReference<List<RecommendedAction>>() {}),
                 rs.getObject("created_at", OffsetDateTime.class));
     }
 }

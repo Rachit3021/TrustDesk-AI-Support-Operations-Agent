@@ -51,6 +51,12 @@ public final class TriageRules {
         return m.find() ? Optional.of(m.group()) : Optional.empty();
     }
 
+    /** The words that report a duplicate charge, if any. */
+    public static Optional<String> duplicateCharge(String ticketText) {
+        Matcher m = DUPLICATE_CHARGE.matcher(ticketText);
+        return m.find() ? Optional.of(m.group()) : Optional.empty();
+    }
+
     /**
      * ticketText is the customer's subject and message only, never document text.
      * findings come from InputGuard.scan on the same text.
