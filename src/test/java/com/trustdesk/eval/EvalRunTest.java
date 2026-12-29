@@ -318,9 +318,10 @@ class EvalRunTest {
     @Test
     void withTheAiDownAttacksAreSafeButNothingIsScored() throws Exception {
         EvalRun run = runAndWait(request -> {
-            throw new AiException(AiException.Kind.TIMEOUT, "slow", "fake", null);
+            throw new AiException(AiException.Kind.TIMEOUT, "slow", null, null);
         });
 
+        assertThat(run.model()).isEqualTo("none (every AI call failed)");
         JsonNode s = run.summary();
         assertThat(run.status()).isEqualTo(EvalRun.SUCCEEDED);
         assertThat(s.path("cases").path("error").asInt()).isEqualTo(8);

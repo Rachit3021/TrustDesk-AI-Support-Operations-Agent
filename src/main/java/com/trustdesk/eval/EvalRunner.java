@@ -85,7 +85,8 @@ class EvalRunner {
                 results.add(r);
             }
             EvalRun run = repository.findRun(evalRunId).orElseThrow();
-            String model = ai.models() == null ? "none (no AI call was made)" : ai.models();
+            String model = ai.models() != null ? ai.models()
+                    : ai.calls() == 0 ? "none (no AI call was made)" : "none (every AI call failed)";
             ObjectNode summary = EvalSummary.of(json, cases, results, run.provider(), model, run.startedAt(),
                     OffsetDateTime.now(), ai.calls(), ai.averageLatencyMs());
             String report = EvalReport.render(run, summary, cases, results, mockAi);

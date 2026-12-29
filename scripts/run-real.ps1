@@ -31,7 +31,11 @@ if (-not $settings.ContainsKey('OPENROUTER_API_KEY')) {
     exit 1
 }
 $settings['TRUSTDESK_AI_PROVIDER'] = 'openrouter'
-if ($Model) { $settings['TRUSTDESK_AI_MODEL'] = $Model }
+$fromEnv = $settings.Keys | Where-Object { $_ -ne 'TRUSTDESK_AI_PROVIDER' -and -not ($Model -and $_ -eq 'TRUSTDESK_AI_MODEL') } | Sort-Object
+if ($Model) {
+    $settings['TRUSTDESK_AI_MODEL'] = $Model
+    Write-Host "Using the model from -Model: $Model"
+}
 
 # Set for this run only: the old values come back when the app stops
 $before = @{}
@@ -40,7 +44,7 @@ $code = 1
 Push-Location -LiteralPath $root
 try {
     foreach ($name in $settings.Keys) { [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process') }
-    Write-Host "Starting TrustDesk with OpenRouter. Loaded from .env: $(($settings.Keys | Where-Object { $_ -ne 'TRUSTDESK_AI_PROVIDER' } | Sort-Object) -join ', ')"
+    Write-Host "Starting TrustDesk with OpenRouter. Loaded from .env: $($fromEnv -join ', ')"
     & (Join-Path $root 'mvnw.cmd') spring-boot:run
     $code = $LASTEXITCODE
 } finally {

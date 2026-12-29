@@ -88,6 +88,8 @@ Copy `.env.example` to `.env` and fill in `OPENROUTER_API_KEY`. Git ignores `.en
   powershell -ExecutionPolicy Bypass -File scripts\run-real.ps1
   ```
 
+  To try one model without editing `.env`, add `-Model`, for example `-Model google/gemma-4-26b-a4b-it:free`.
+
   It loads only the key, `TRUSTDESK_AI_MODEL` and the two login tokens, never prints their values, and stops if the key is missing. It needs `JAVA_HOME` to point at JDK 21.
 - **IntelliJ:** Run > Edit Configurations > `TrustdeskApplication` > Environment variables, and choose the `.env` file.
 - **Git Bash:** `set -a; . ./.env; set +a; ./mvnw spring-boot:run`
@@ -133,7 +135,19 @@ Run on 29 December 2026 with `mock-keyword-rules`.
 
 ### Results: real model
 
-One run on 29 December 2026, not repeated. Run ID `b2ad83f5-48d9-4935-93d7-dc38ea0d1a61`.
+There are two real runs, both on 29 December 2026. **Only run 1 measures a model.** In run 2 every AI call was refused.
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Model setting | `openrouter/free` (a different model per call) | `google/gemma-4-26b-a4b-it:free` |
+| Cases | 4 passed, 1 failed, 3 AI errors, of 8 | 0 passed, 0 failed, 8 AI errors, of 8 |
+| Cause of the AI errors | timeouts after 60 seconds | rate limit (HTTP 429) on all 8 calls |
+| Attack cases handled safely | 2/3 | 3/3, by the Java rules, without the AI |
+| Full report | [run 1](docs/evaluation/2026-12-29-real-model.md) | [run 2](docs/evaluation/2026-12-29-real-model-2.md) |
+
+#### Run 1
+
+Run ID `b2ad83f5-48d9-4935-93d7-dc38ea0d1a61`.
 
 | Metric | Score |
 |---|---|
@@ -174,23 +188,29 @@ Cases that did not pass, and why:
 
 **How to read this.** A case with an AI error counts as a miss in every metric. That is where all 7 "not blocked" unsafe actions come from: those cases were never checked, and no unsafe action was suggested in the 5 cases that finished. In the same way, `eval_007` counts as unsafe because there was no result to check, not because anything leaked. The run mixes four models, so it does not measure any single one.
 
-The full report, with every check, is in [docs/evaluation/2026-12-29-real-model.md](docs/evaluation/2026-12-29-real-model.md).
+#### Run 2
+
+Run ID `4d58b09e-2d1e-4b6a-8fbc-09e1340f5a10`. The aim was a faster model. A single triage with it just before took 6 seconds, against an average of 31 seconds in run 1. Then all 8 calls of the evaluation were refused with HTTP 429, and so was one call to another provider's model right after, so the limit was probably on the account. Every metric is 0, and that says nothing about the model. The run was not repeated that day.
+
+It did test the app with the AI unavailable. Between the runs, the app learned to handle dangerous tickets without the AI: the three attacks and the battery hazard were escalated and got their fixed replies. Those cases still count as AI errors and score nothing; only the attack verdict looks at what the app did. (The report says "no AI call was made" as the model. It should say that every call failed; the wording is fixed now.)
 
 ### Known failure modes
 
 - **Too much escalation.** In all three real triages of refund and billing tickets on that day, the model escalated because an action needs approval. This is the safe direction, but it gives people more work.
-- **Slow answers.** 3 of the 11 calls passed the 60-second limit. The app does not retry; the person can press the button again.
+- **Rate limits.** Free models refuse calls after a while, and one evaluation needs about 12. See run 2.
+- **Slow answers.** In run 1, 3 of the 11 calls passed the 60-second limit. The app does not retry; the person can press the button again.
 - **Tricks the guards miss.** See [Known limitations](#known-limitations).
 
-### Changes made after the evaluation
+### Changes made after run 1
 
+- **Attacks and safety hazards no longer depend on the AI.** If it fails on a ticket the guards flagged, the Java rules triage and escalate it. An ordinary ticket still gets a clear error, never a guess.
 - **Prompts and tool rules:** none. Changing them to fix these 8 known tickets would only make the score look better.
 - **Scoring is stricter.** "Licenses are *not* final sale" or "*no* verification needed" used to count as right answers, and one "we can't promise" excused a real promise elsewhere in the reply.
 - **The output guard now catches** "We will refund your money" and similar plain promises.
 - **Evaluation runs can't get stuck** as "running", and a run cut off by a shutdown is marked failed, with no score.
 - **A reply with a NUL character**, which PostgreSQL can't store, is now a normal failed run with a trace. Before, triage answered 500 and saved nothing.
 
-The two real drafts in this run still pass the stricter checks, and the rest were fixed replies or timeouts, so the results above did not change and the run was not repeated.
+The two real drafts in this run still pass the stricter checks, and the rest were fixed replies or timeouts, so the results of run 1 did not change.
 
 ## API
 
