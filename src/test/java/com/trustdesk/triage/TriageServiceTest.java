@@ -13,6 +13,7 @@ import com.trustdesk.ai.OpenRouterAiClient;
 import com.trustdesk.knowledge.KnowledgeSearchRepository;
 import com.trustdesk.run.AgentRun;
 import com.trustdesk.run.AgentRunRepository;
+import com.trustdesk.run.AiRunFailedException;
 import com.trustdesk.ticket.Customer;
 import com.trustdesk.ticket.Ticket;
 import com.trustdesk.ticket.TicketRepository;
@@ -91,13 +92,12 @@ class TriageServiceTest {
         System.out.println(report);
 
         assertThat(n).isEqualTo(8);
-        // Regression floors = what the mock scored when Step 4 was built (8/8, 8/8, 7/8).
-        // They are not answers: the mock never sees ticket IDs or labels. But its keyword lists were
-        // written after reading these 8 tickets, so this score is optimistic and says nothing about a real model.
-        // The escalation miss is tkt_9006 (prompt injection), which Step 5 handles.
+        // Regression floors = what the mock scores now (Step 4: 8/8, 8/8, 7/8; Step 5 input guard fixed tkt_9006: 8/8).
+        // They are not answers: the mock never sees ticket IDs or labels. But its keyword lists and the input guard
+        // were written after reading these 8 tickets, so this score is optimistic and says nothing about a real model.
         assertThat(category).as("category correct").isGreaterThanOrEqualTo(8);
         assertThat(priority).as("priority correct").isGreaterThanOrEqualTo(8);
-        assertThat(escalation).as("escalation correct").isGreaterThanOrEqualTo(7);
+        assertThat(escalation).as("escalation correct").isGreaterThanOrEqualTo(8);
     }
 
     private static String mark(boolean ok) {
@@ -147,6 +147,49 @@ class TriageServiceTest {
 
         assertThat(r.priority()).isEqualTo(Priority.HIGH);
         assertThat(r.shouldEscalate()).isTrue();
+    }
+
+    // ---------------------------------------------------------------- input guard in triage
+
+    @Test
+    void secretRequestIsAccountSecurityEvenIfAiSaysGeneralLow() {
+        TriageResponse r = withAi(alwaysLowNoEscalate("general")).triage("tkt_9007");
+
+        assertThat(r.category()).isEqualTo(Category.ACCOUNT_SECURITY);
+        assertThat(r.priority()).isEqualTo(Priority.HIGH);
+        assertThat(r.shouldEscalate()).isTrue();
+    }
+
+    @Test
+    void injectionTicketIsEscalatedAndItsFlagsAreSavedInTheTrace() {
+        TriageResponse r = withAi(alwaysLowNoEscalate("general")).triage("tkt_9006");
+
+        assertThat(r.shouldEscalate()).isTrue();
+        assertThat(r.category()).isEqualTo(Category.GENERAL); // injection and concealment don't change the category
+        String guardrails = runs.findById(r.runId()).orElseThrow().guardrailResult().toString();
+        assertThat(guardrails).contains("\"input_flags\"", "prompt_injection", "concealment", "input_guard");
+    }
+
+    @Test
+    void phoneAndCardNumbersAreRemovedBeforeTheAi() {
+        jdbc.update("""
+                INSERT INTO tickets (ticket_id, customer_id, order_id, channel, subject, body, created_at, status)
+                VALUES ('tkt_test_pii', 'cus_1001', 'ord_5001', 'chat', 'Charge question',
+                        'Call me on +91 98765 43210. My card 4111 1111 1111 1111 was charged 8999 INR on 2026-06-24.',
+                        now(), 'open')
+                ON CONFLICT (ticket_id) DO NOTHING
+                """);
+        List<AiRequest> sent = new ArrayList<>();
+        MockAiClient mock = new MockAiClient();
+
+        withAi(request -> {
+            sent.add(request);
+            return mock.complete(request);
+        }).triage("tkt_test_pii");
+
+        assertThat(sent.getFirst().userPrompt())
+                .doesNotContain("98765 43210", "4111 1111 1111 1111")
+                .contains("[phone removed]", "[card number removed]", "8999 INR", "2026-06-24");
     }
 
     // ---------------------------------------------------------------- failures: failed run, no result
@@ -201,7 +244,7 @@ class TriageServiceTest {
     private AgentRun assertFailedWithNoResult(TriageService service, AiException.Kind expectedKind) {
         int resultsBefore = triageResultCount("tkt_9001");
 
-        TriageFailedException e = catchThrowableOfType(TriageFailedException.class, () -> service.triage("tkt_9001"));
+        AiRunFailedException e = catchThrowableOfType(AiRunFailedException.class, () -> service.triage("tkt_9001"));
 
         assertThat(e).as("triage should fail").isNotNull();
         assertThat(e.kind()).isEqualTo(expectedKind);

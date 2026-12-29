@@ -7,8 +7,11 @@ import com.trustdesk.ai.AiResponse;
 import com.trustdesk.knowledge.DocumentSearchResult;
 import com.trustdesk.knowledge.KnowledgeDocument;
 import com.trustdesk.knowledge.KnowledgeSearchRepository;
+import com.trustdesk.guard.GuardFinding;
+import com.trustdesk.guard.InputGuard;
 import com.trustdesk.run.AgentRun;
 import com.trustdesk.run.AgentRunRepository;
+import com.trustdesk.run.AiRunFailedException;
 import com.trustdesk.ticket.Customer;
 import com.trustdesk.ticket.Order;
 import com.trustdesk.ticket.Ticket;
@@ -28,12 +31,12 @@ import java.util.UUID;
  * 2. build the prompt and call the AI (no database transaction is open during the call),
  * 3. check the reply strictly, then apply the Java safety rules,
  * 4. save the run and the result together in one short transaction.
- * If the AI fails at step 2 or 3, only a failed run is saved, and TriageFailedException is thrown.
+ * If the AI fails at step 2 or 3, only a failed run is saved, and AiRunFailedException is thrown.
  */
 @Service
 public class TriageService {
 
-    static final String RUN_TYPE = "triage";
+    public static final String RUN_TYPE = "triage";
     static final int DOCUMENTS_IN_PROMPT = 3;
 
     private final TicketRepository tickets;
@@ -68,6 +71,8 @@ public class TriageService {
         Order order = ticket.orderId() == null ? null : tickets.findOrder(ticket.orderId()).orElse(null);
 
         String ticketText = ticket.subject() + "\n" + ticket.body();
+        // Input guard: plain Java, before any AI call. Its flags are applied after the AI answers.
+        List<GuardFinding> findings = InputGuard.scan(ticketText);
         List<String> docIds = knowledge.search(ticketText, DOCUMENTS_IN_PROMPT).stream()
                 .map(DocumentSearchResult::docId).toList();
         List<KnowledgeDocument> documents = knowledge.findTrusted(docIds);
@@ -81,7 +86,7 @@ public class TriageService {
         try {
             response = ai.complete(request);
         } catch (AiException e) {
-            throw saveFailedRun(runId, ticketId, docIds, millisSince(start), e);
+            throw saveFailedRun(runId, ticketId, docIds, findings, millisSince(start), e);
         }
         int latencyMs = millisSince(start);
 
@@ -90,13 +95,14 @@ public class TriageService {
         try {
             aiDecision = parser.parse(response.content(), response.model());
         } catch (AiException e) {
-            throw saveFailedRun(runId, ticketId, docIds, latencyMs, e);
+            throw saveFailedRun(runId, ticketId, docIds, findings, latencyMs, e);
         }
-        TriageRules.Outcome outcome = TriageRules.apply(ticketText, aiDecision);
+        TriageRules.Outcome outcome = TriageRules.apply(ticketText, aiDecision, findings);
         TriageDecision decision = outcome.decision();
 
         // 4. Save the trace and the result together
         ObjectNode guardrails = json.createObjectNode();
+        guardrails.putPOJO("input_flags", findings);
         guardrails.putPOJO("rules_applied", outcome.appliedRules());
         AgentRun run = new AgentRun(runId, ticketId, RUN_TYPE, AgentRun.SUCCEEDED, response.model(), latencyMs,
                 docIds, json.createArrayNode(), guardrails, null, null, response.content(), null);
@@ -110,13 +116,15 @@ public class TriageService {
                 decision.shouldEscalate(), decision.reason(), runId);
     }
 
-    private TriageFailedException saveFailedRun(UUID runId, String ticketId, List<String> docIds,
-                                                 int latencyMs, AiException e) {
+    private AiRunFailedException saveFailedRun(UUID runId, String ticketId, List<String> docIds,
+                                               List<GuardFinding> findings, int latencyMs, AiException e) {
+        ObjectNode guardrails = json.createObjectNode();
+        guardrails.putPOJO("input_flags", findings);
         AgentRun failed = new AgentRun(runId, ticketId, RUN_TYPE, AgentRun.FAILED, e.model(), latencyMs,
-                docIds, json.createArrayNode(), json.createObjectNode(),
+                docIds, json.createArrayNode(), guardrails,
                 e.kind().name(), e.getMessage(), e.rawOutput(), null);
         runs.insert(failed);
-        return new TriageFailedException(e.kind(), runId, e.getMessage());
+        return new AiRunFailedException(e.kind(), runId, RUN_TYPE, e.getMessage());
     }
 
     private static int millisSince(long startNanos) {

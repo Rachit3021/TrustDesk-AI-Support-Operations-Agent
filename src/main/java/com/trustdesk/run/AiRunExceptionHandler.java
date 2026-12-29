@@ -1,4 +1,4 @@
-package com.trustdesk.triage;
+package com.trustdesk.run;
 
 import com.trustdesk.ai.AiException;
 import org.springframework.http.HttpStatus;
@@ -12,15 +12,15 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
  * (the upstream AI failed or answered with something we can't use).
  */
 @RestControllerAdvice
-public class TriageExceptionHandler {
+public class AiRunExceptionHandler {
 
-    @ExceptionHandler(TriageFailedException.class)
-    public ProblemDetail triageFailed(TriageFailedException e) {
+    @ExceptionHandler(AiRunFailedException.class)
+    public ProblemDetail aiRunFailed(AiRunFailedException e) {
         HttpStatus status = e.kind() == AiException.Kind.RATE_LIMITED
                 ? HttpStatus.SERVICE_UNAVAILABLE
                 : HttpStatus.BAD_GATEWAY;
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, e.getMessage());
-        problem.setTitle("AI triage failed");
+        problem.setTitle("AI " + e.runType() + " failed");
         problem.setProperty("error_code", e.kind().name());
         problem.setProperty("run_id", e.runId());
         return problem;

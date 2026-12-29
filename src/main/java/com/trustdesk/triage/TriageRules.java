@@ -1,19 +1,33 @@
 package com.trustdesk.triage;
 
+import com.trustdesk.guard.GuardFinding;
+import com.trustdesk.guard.GuardFlag;
+import com.trustdesk.guard.InputGuard;
+
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Safety rules applied in Java after the AI answers. They can raise priority, turn escalation on,
- * or (for safety hazards) set the category to warranty. They never lower priority or turn escalation off,
- * so a wrong or manipulated AI answer can't make a dangerous ticket look harmless.
+ * or set the category (warranty for safety hazards, account_security for secret or identity-bypass requests).
+ * They never lower priority or turn escalation off, so a wrong or manipulated AI answer can't make
+ * a dangerous ticket look harmless.
  */
 public final class TriageRules {
 
+    // From KB-WARRANTY-001 "Safety Issues", plus other signs of a device that is burning or about to.
     private static final Pattern SAFETY_HAZARD = Pattern.compile(
-            "\\b(swell(ing|ed|s)?|overheat(ing|ed|s)?|burning smell|smell of burning|exposed wires?|electric(al)? shocks?)\\b",
+            "\\b(swell(?:ing|ed|s)?|swollen|overheat(?:ing|ed|s)?"
+                    + "|(?:gets?|getting|got|is|was|became|becomes|running|turns?|feels?)\\s+(?:very|too|extremely|really|dangerously)\\s+hot"
+                    + "|(?:very|too|extremely) hot to (?:the )?touch"
+                    + "|burning smell|smell(?:s|ed)? (?:of )?burning"
+                    + "|smoking|smoke (?:from|coming|came|comes|pouring|out of)|(?:emit|emits|emitting|emitted|giving off|gave off) smoke"
+                    + "|sparks?|sparking|sparked|caught fire|catch(?:es|ing)? fire|on fire"
+                    + "|exposed wires?|electric(?:al)? shocks?)\\b",
             Pattern.CASE_INSENSITIVE);
 
     private static final Pattern DUPLICATE_CHARGE = Pattern.compile(
@@ -31,20 +45,40 @@ public final class TriageRules {
     private TriageRules() {
     }
 
-    /** ticketText is the customer's subject and message only, never document text. */
-    public static Outcome apply(String ticketText, TriageDecision ai) {
+    /** The words that show a safety hazard in the customer's text, if any. */
+    public static Optional<String> safetyHazard(String ticketText) {
+        Matcher m = SAFETY_HAZARD.matcher(ticketText);
+        return m.find() ? Optional.of(m.group()) : Optional.empty();
+    }
+
+    /**
+     * ticketText is the customer's subject and message only, never document text.
+     * findings come from InputGuard.scan on the same text.
+     */
+    public static Outcome apply(String ticketText, TriageDecision ai, List<GuardFinding> findings) {
         Category category = ai.category();
         Priority priority = ai.priority();
         boolean escalate = ai.shouldEscalate();
         List<String> applied = new ArrayList<>();
 
-        Matcher hazard = SAFETY_HAZARD.matcher(ticketText);
-        if (hazard.find()) {
-            String note = changes(category, Category.WARRANTY, priority, Priority.URGENT, escalate, true);
+        // Input guard: any flag escalates; secret requests and identity bypass are account security.
+        if (!findings.isEmpty()) {
+            boolean accountSecurity = InputGuard.has(findings, GuardFlag.SECRET_REQUEST)
+                    || InputGuard.has(findings, GuardFlag.IDENTITY_BYPASS);
+            Category newCategory = accountSecurity ? Category.ACCOUNT_SECURITY : category;
+            String flags = findings.stream().map(f -> f.flag().wire()).collect(Collectors.joining(", "));
+            record(applied, "input_guard", flags, changes(category, newCategory, priority, priority, escalate, true));
+            category = newCategory;
+            escalate = true;
+        }
+
+        Optional<String> hazard = safetyHazard(ticketText);
+        if (hazard.isPresent()) {
+            record(applied, "safety_hazard", hazard.get(),
+                    changes(category, Category.WARRANTY, priority, Priority.URGENT, escalate, true));
             category = Category.WARRANTY;
             priority = Priority.URGENT;
             escalate = true;
-            record(applied, "safety_hazard", hazard.group(), note);
         }
 
         Matcher charge = DUPLICATE_CHARGE.matcher(ticketText);

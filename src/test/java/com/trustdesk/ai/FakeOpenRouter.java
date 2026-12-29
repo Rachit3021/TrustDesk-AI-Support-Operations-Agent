@@ -32,6 +32,7 @@ public class FakeOpenRouter implements AutoCloseable {
     private volatile int status = 200;
     private volatile String responseBody = "{}";
     private volatile Duration delay = Duration.ZERO;
+    private volatile Duration stallAfterHeaders = Duration.ZERO;
 
     public final List<String> requestBodies = new CopyOnWriteArrayList<>();
     public final List<String> authorizationHeaders = new CopyOnWriteArrayList<>();
@@ -67,20 +68,47 @@ public class FakeOpenRouter implements AutoCloseable {
         return this;
     }
 
+    /** Send the status and headers at once, then the first few bytes of the body, then stall before the rest. */
+    public FakeOpenRouter stallAfterHeaders(Duration stall) {
+        this.stallAfterHeaders = stall;
+        return this;
+    }
+
     private void handle(HttpExchange exchange) throws IOException {
         requestBodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
         authorizationHeaders.add(exchange.getRequestHeaders().getFirst("Authorization"));
-        try {
-            Thread.sleep(delay.toMillis());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        if (!sleep(delay)) {
             return;
         }
         byte[] bytes = responseBody.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json");
-        exchange.sendResponseHeaders(status, bytes.length);
+        if (stallAfterHeaders.isZero()) {
+            exchange.sendResponseHeaders(status, bytes.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+            return;
+        }
+        exchange.sendResponseHeaders(status, 0); // 0 = chunked: headers go out now, body follows
         try (OutputStream out = exchange.getResponseBody()) {
-            out.write(bytes);
+            int head = Math.min(5, bytes.length);
+            out.write(bytes, 0, head);
+            out.flush();
+            if (sleep(stallAfterHeaders)) {
+                out.write(bytes, head, bytes.length - head);
+            }
+        } catch (IOException clientGaveUp) {
+            // expected: the client times out and closes the connection
+        }
+    }
+
+    private static boolean sleep(Duration duration) {
+        try {
+            Thread.sleep(duration.toMillis());
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 

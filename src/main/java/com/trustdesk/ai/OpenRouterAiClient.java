@@ -6,13 +6,16 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Calls OpenRouter's OpenAI-compatible chat API: POST {baseUrl}/chat/completions.
@@ -46,16 +49,23 @@ public class OpenRouterAiClient implements AiClient {
                 .POST(HttpRequest.BodyPublishers.ofString(requestBody(request)))
                 .build();
 
+        // HttpRequest.timeout() only covers waiting for the response headers. A server that sends headers
+        // and then stalls would hang forever. So we also put one deadline on the whole call, body included.
+        CompletableFuture<HttpResponse<String>> call = http.sendAsync(httpRequest, HttpResponse.BodyHandlers.ofString());
         HttpResponse<String> response;
         try {
-            response = http.send(httpRequest, HttpResponse.BodyHandlers.ofString());
-        } catch (HttpTimeoutException e) {
-            throw new AiException(AiException.Kind.TIMEOUT,
-                    "The AI provider did not answer within " + timeout.toSeconds() + " seconds.");
-        } catch (IOException e) {
-            throw new AiException(AiException.Kind.PROVIDER_ERROR,
-                    "Could not reach the AI provider (" + e.getClass().getSimpleName() + ").");
+            response = call.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            call.cancel(true);
+            throw timeoutError();
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof HttpTimeoutException) {
+                throw timeoutError();
+            }
+            String cause = e.getCause() == null ? "unknown" : e.getCause().getClass().getSimpleName();
+            throw new AiException(AiException.Kind.PROVIDER_ERROR, "Could not reach the AI provider (" + cause + ").");
         } catch (InterruptedException e) {
+            call.cancel(true);
             Thread.currentThread().interrupt();
             throw new AiException(AiException.Kind.PROVIDER_ERROR, "The AI call was interrupted.");
         }
@@ -69,6 +79,11 @@ public class OpenRouterAiClient implements AiClient {
             throw new AiException(AiException.Kind.PROVIDER_ERROR, "The AI provider returned HTTP " + status + ".");
         }
         return parseResponse(response.body());
+    }
+
+    private AiException timeoutError() {
+        return new AiException(AiException.Kind.TIMEOUT,
+                "The AI provider did not finish its reply within " + timeout.toSeconds() + " seconds.");
     }
 
     private String requestBody(AiRequest request) {

@@ -17,7 +17,7 @@ AI support operations agent: triages support tickets, drafts replies that cite p
 2. Load `data/` into the database, then `GET /api/tickets` and `GET /api/tickets/{id}` with customer and order (done: 6 customers, 6 orders, 8 tickets, 8 KB docs; restart-safe; 404 is problem+json)
 3. Knowledge-base search (done: Postgres full-text search, V2 tsvector + GIN, OR-joined words, trusted docs only; `GET /api/documents/search?q=&limit=3`; tests use Testcontainers)
 4. AI adapter interface with a mock, then triage: category, priority, escalation (done: `AiClient` + `MockAiClient` + `OpenRouterAiClient`, strict reply parser, Java safety rules, V3 `agent_runs` + `triage_results`; `POST /api/tickets/{id}/triage`, `GET /api/agent-runs/{runId}`. Mock scores 8/8 category, 8/8 priority, 7/8 escalation, but its keywords were written after reading the 8 tickets, so this is optimistic)
-5. Guardrails and cited drafts
+5. Guardrails and cited drafts (done: `InputGuard` (4 flags, before any AI call), `OutputGuard` (citations, promises, leaks, sensitive asks), `PiiRedactor`, fixed replies; V4 `drafts`; `POST /api/tickets/{id}/draft-reply`, 409 before triage. Keyword guards have known gaps, listed in `GuardKnownGapsTest`)
 6. One approval-gated action with an idempotency key (`create_replacement_order` or `start_refund_review`)
 7. A trace for every AI run, and a runner for `data/eval_cases.jsonl`
 8. Simple web page, demo-token auth, tests, README, demo video
@@ -45,7 +45,10 @@ Must Have features come before any Good To Have.
 - The AI's reply is checked strictly: broken JSON or an unknown category, priority or sentiment is a failed run, never a guess.
 - Safety rules run in Java after the AI (`TriageRules`). They may raise priority or turn escalation on, never the reverse.
 - No database transaction is held open during an AI call.
-- The prompt never contains the customer's name or email, ticket/customer IDs, or untrusted documents. Ticket and document text sit in marked data sections.
+- The prompt never contains the customer's name or email, ticket/customer IDs, or untrusted documents. Ticket and document text sit in marked data sections. Emails, phone numbers and 13-19 digit card numbers are removed from ticket text first.
+- The input guard runs before any AI call. Any flag escalates triage; secret_request and identity_bypass set account_security. A flagged ticket's draft is a fixed refusal and the AI is not called. A safety hazard's draft is a fixed reply and the AI is not called.
+- Every AI draft passes the output guard before it is saved. A rejected draft is replaced by the fixed holding reply (escalated); the rejected text is never returned by the draft API, and the trace keeps it only with personal data removed.
+- When a guard misses something, add the example to `GuardKnownGapsTest` instead of hiding it.
 - API JSON is snake_case (`spring.jackson.property-naming-strategy=SNAKE_CASE`).
 
 ## Data still to load

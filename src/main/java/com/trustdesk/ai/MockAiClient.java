@@ -44,13 +44,45 @@ public class MockAiClient implements AiClient {
 
     private final JsonMapper json = JsonMapper.builder().build();
 
+    private static final Pattern DOCUMENT_ID = Pattern.compile("<document id=\"([^\"]+)\">");
+    private static final Pattern SUBJECT = Pattern.compile("^Subject: (.*)$", Pattern.MULTILINE);
+
     @Override
     public AiResponse complete(AiRequest request) {
         Matcher section = TICKET_SECTION.matcher(request.userPrompt());
         if (!section.find()) {
             throw new AiException(AiException.Kind.PROVIDER_ERROR, "Mock AI: the prompt has no <ticket> section.");
         }
-        String text = section.group(1).toLowerCase(Locale.ROOT);
+        return AiRequest.DRAFT.equals(request.task())
+                ? draft(request.userPrompt(), section.group(1))
+                : triage(section.group(1).toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Draft: a polite, generic reply that cites the highest-ranked document it was given
+     * and promises nothing. supported is false when no documents were given.
+     */
+    private AiResponse draft(String userPrompt, String ticketSection) {
+        Matcher doc = DOCUMENT_ID.matcher(userPrompt);
+        Map<String, Object> reply = new LinkedHashMap<>();
+        if (!doc.find()) {
+            reply.put("body", "We need to check this with a specialist.");
+            reply.put("citations", java.util.List.of());
+            reply.put("supported", false);
+            return new AiResponse(json.writeValueAsString(reply), MODEL);
+        }
+        String citation = doc.group(1);
+        Matcher subject = SUBJECT.matcher(ticketSection);
+        String topic = subject.find() ? subject.group(1).strip() : "your request";
+        reply.put("body", "Hi,\n\nThank you for contacting us about \"" + topic + "\". We have looked at your request "
+                + "against our policy (" + citation + "). A member of our support team will check the details and "
+                + "confirm the next step with you shortly.\n\nBest regards,\nTrustDesk Support");
+        reply.put("citations", java.util.List.of(citation));
+        reply.put("supported", true);
+        return new AiResponse(json.writeValueAsString(reply), MODEL);
+    }
+
+    private AiResponse triage(String text) {
 
         String category = "general";
         for (Map.Entry<String, Pattern> entry : CATEGORY_WORDS.entrySet()) {

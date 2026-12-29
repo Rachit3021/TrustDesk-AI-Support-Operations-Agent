@@ -29,8 +29,21 @@ public class TriageResultRepository {
         return jdbc.query("""
                         SELECT run_id, ticket_id, category, priority, sentiment, should_escalate, reason, created_at
                         FROM triage_results WHERE run_id = ?
-                        """,
-                (rs, rowNum) -> new TriageResult(
+                        """, this::map, runId).stream().findFirst();
+    }
+
+    /** The newest triage result for a ticket. Only succeeded runs have results, so this is the latest successful triage. */
+    public Optional<TriageResult> findLatestForTicket(String ticketId) {
+        return jdbc.query("""
+                        SELECT run_id, ticket_id, category, priority, sentiment, should_escalate, reason, created_at
+                        FROM triage_results WHERE ticket_id = ?
+                        ORDER BY created_at DESC, run_id
+                        LIMIT 1
+                        """, this::map, ticketId).stream().findFirst();
+    }
+
+    private TriageResult map(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        return new TriageResult(
                         rs.getObject("run_id", UUID.class),
                         rs.getString("ticket_id"),
                         Category.fromWire(rs.getString("category")).orElseThrow(),
@@ -38,7 +51,6 @@ public class TriageResultRepository {
                         Sentiment.fromWire(rs.getString("sentiment")).orElseThrow(),
                         rs.getBoolean("should_escalate"),
                         rs.getString("reason"),
-                        rs.getObject("created_at", OffsetDateTime.class)),
-                runId).stream().findFirst();
+                        rs.getObject("created_at", OffsetDateTime.class));
     }
 }
